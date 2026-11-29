@@ -89,8 +89,9 @@ test('cada etapa exibe um seletor de semestre e mantém a escolha entre as etapa
   });
 
   const filtersReady = page.waitForResponse('**/api/v1/class-offerings/filters');
+  const followedReady = page.waitForResponse('**/api/v1/me/class-offerings');
   await page.goto('/plano-de-ensino?etapa=1');
-  await filtersReady;
+  await Promise.all([filtersReady, followedReady]);
   const selector = page.getByRole('button', { name: 'Semestre', exact: true });
   const stepper = page.getByRole('navigation', { name: 'Etapas dos planos de ensino' });
   const search = catalog(page).getByRole('button', { name: 'Buscar turmas' });
@@ -99,6 +100,7 @@ test('cada etapa exibe um seletor de semestre e mantém a escolha entre as etapa
   await search.click();
   await expect(catalog(page).locator('summary')).toContainText(current.subject_name);
   await selector.click();
+  await expect(selector).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('button', { name: '2026.1', exact: true }).click();
   await expect(catalog(page).locator('summary')).toHaveCount(0);
   await search.click();
@@ -109,6 +111,7 @@ test('cada etapa exibe um seletor de semestre e mantém a escolha entre as etapa
   await expect(selector).toHaveText(/2026\.1/);
   await expect(page.getByRole('tab', { name: 'Planos compartilhados da turma' })).toHaveCount(0);
   await selector.click();
+  await expect(selector).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('button', { name: '2026.2', exact: true }).click();
   await stepper.getByRole('button', { name: /Selecionar turmas/ }).click();
   await expect(selector).toHaveCount(1);
