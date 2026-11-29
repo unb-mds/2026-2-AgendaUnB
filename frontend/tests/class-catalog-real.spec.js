@@ -88,7 +88,9 @@ test('cada etapa exibe um seletor de semestre e mantém a escolha entre as etapa
     return route.fulfill({ json: { items, total: items.length } });
   });
 
+  const filtersReady = page.waitForResponse('**/api/v1/class-offerings/filters');
   await page.goto('/plano-de-ensino?etapa=1');
+  await filtersReady;
   const selector = page.getByRole('button', { name: 'Semestre', exact: true });
   const stepper = page.getByRole('navigation', { name: 'Etapas dos planos de ensino' });
   const search = catalog(page).getByRole('button', { name: 'Buscar turmas' });

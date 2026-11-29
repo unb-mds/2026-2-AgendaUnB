@@ -551,6 +551,11 @@ function resolveLibraryState(followedOffers, period, openOfferId) {
 }
 
 function focusStepTarget(stepNumber, contentEl) {
+  const stepRoot = document.getElementById(stepNumber === 1 ? 'semester-step-classes' : 'semester-step-dates');
+  const active = document.activeElement;
+  if ((active && stepRoot?.contains(active)) || stepRoot?.querySelector('.custom-select[data-open="true"]')) {
+    return;
+  }
   const target = stepNumber === 1
     ? document.getElementById('semester-catalog-title')
     : contentEl?.querySelector('[role="tab"][aria-selected="true"]')
