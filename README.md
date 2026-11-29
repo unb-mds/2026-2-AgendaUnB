@@ -7,24 +7,12 @@
 **Plataforma centralizada de eventos e organização acadêmica da Universidade de Brasília**
 
 <p align="center">
-  <a href="https://github.com/unb-mds/2026-2-AgendaUnB/actions">
-    <img src="https://img.shields.io/github/actions/workflow/status/unb-mds/2026-2-AgendaUnB/supabase-ci.yml?branch=dev&label=CI%20%26%20Testes&logo=github" alt="Status do CI">
-  </a>
-  <a href="https://agendaunb.com.br/docs">
-    <img src="https://img.shields.io/badge/Docs-Mintlify-008bff?logo=readthedocs&logoColor=white" alt="Documentação Online">
-  </a>
-  <a href="https://github.com/unb-mds/2026-2-AgendaUnB/issues">
-    <img src="https://img.shields.io/github/issues/unb-mds/2026-2-AgendaUnB?color=003366&label=Issues%20Abertas" alt="Issues Abertas">
-  </a>
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/Licen%C3%A7a-MIT-008744" alt="Licença MIT">
-  </a>
-  <a href="https://www.unb.br/">
-    <img src="https://img.shields.io/badge/UnB-MDS%202026%2F2%20%7C%20Grupo%20G8-003366" alt="UnB - MDS 2026/2">
-  </a>
-  <a href="sonar-project.properties">
-    <img src="https://img.shields.io/badge/SonarQube-Passed%20%7C%20A%20%C2%B7%2087.1%25-008744?logo=sonarqubeserver&logoColor=white" alt="SonarQube Quality Gate Passed — Nota A e 87,1% de cobertura">
-  </a>
+  <a href="https://github.com/unb-mds/2026-2-AgendaUnB/actions"><img src="https://img.shields.io/github/actions/workflow/status/unb-mds/2026-2-AgendaUnB/supabase-ci.yml?branch=dev&label=CI%20%26%20Testes&logo=github" alt="Status do CI"></a>
+  <a href="https://agendaunb.com.br/docs"><img src="https://img.shields.io/badge/Docs-Mintlify-008bff?logo=readthedocs&logoColor=white" alt="Documentação Online"></a>
+  <a href="https://github.com/unb-mds/2026-2-AgendaUnB/issues"><img src="https://img.shields.io/github/issues/unb-mds/2026-2-AgendaUnB?color=003366&label=Issues%20Abertas" alt="Issues Abertas"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Licen%C3%A7a-MIT-008744" alt="Licença MIT"></a>
+  <a href="https://www.unb.br/"><img src="https://img.shields.io/badge/UnB-MDS%202026%2F2%20%7C%20Grupo%20G8-003366" alt="UnB - MDS 2026/2"></a>
+  <a href="sonar-project.properties"><img src="https://img.shields.io/badge/SonarQube-Passed%20%7C%20A%20%C2%B7%2087.1%25-008744?logo=sonarqubeserver&logoColor=white" alt="SonarQube Quality Gate Passed — Nota A e 87,1% de cobertura"></a>
 </p>
 
 O **Agenda UnB** é uma plataforma web colaborativa de eventos e organização acadêmica desenvolvida para os estudantes e docentes da **Universidade de Brasília (UnB)** centralizarem sua rotina em um único lugar. O sistema integra um catálogo público de eventos dos campi a um organizador acadêmico inteligente com extração automatizada de datas de planos de ensino, e é totalmente gratuito e de código aberto.
@@ -77,6 +65,49 @@ O Agenda UnB foi estruturado com tecnologias modernas e gratuitas para garantir 
 | **Autenticação e Storage** | Supabase Auth & Storage | Google OAuth, e-mail/senha, JWT e buckets privados por usuário |
 | **Documentação e CI** | Mintlify e GitHub Actions | Documentação publicada em `/docs` e validação da aplicação e das migrações |
 
+### Estrutura do Repositório
+
+```text
+2026-2-AgendaUnB/
+├── .github/                  # Workflows de CI/CD, jobs agendados e políticas do repositório
+├── backend/
+│   ├── scripts/              # Utilitários operacionais (privacidade, descarte de PDFs, benchmark)
+│   ├── src/
+│   │   ├── database/         # Conexão SQLAlchemy, modelos ORM e verificação de schema
+│   │   ├── middlewares/      # Autenticação JWT, segurança HTTP e limites de upload
+│   │   ├── modules/          # Módulos da API (account, classes, events, google_calendar, reminders, syllabus)
+│   │   ├── services/         # Integrações compartilhadas (Supabase Storage)
+│   │   ├── deployment.py     # Validações de CORS, TLS e ambiente de execução
+│   │   └── main.py           # Ponto de entrada da API FastAPI
+│   ├── tests/                # Suíte de testes automatizados em pytest
+│   ├── Dockerfile            # Imagem Docker da API FastAPI (Render)
+│   └── requirements.txt      # Dependências Python de produção
+├── docs/                     # Documentação Mintlify (arquitetura, ADRs, produto, sprints, processo, atas)
+├── frontend/
+│   ├── api/                  # Serverless/proxy de suporte na hospedagem Vercel
+│   ├── public/               # Ativos estáticos, páginas legais e imagens públicas
+│   ├── search/               # Geração de índice de busca estática no build
+│   ├── src/
+│   │   ├── components/       # Componentes reutilizáveis da interface
+│   │   ├── contexts/         # Contextos globais de autenticação e planos de ensino
+│   │   ├── hooks/            # Hooks customizados React
+│   │   ├── lib/              # Clientes HTTP, calendário, ICS, revisão e testes unitários
+│   │   ├── pages/            # Páginas da aplicação (eventos, planos, sugestões, admin, configurações)
+│   │   ├── styles/           # Folhas de estilo CSS (temas claro/escuro e responsividade)
+│   │   ├── App.jsx           # Definição de rotas e layout principal
+│   │   └── main.jsx          # Ponto de entrada da SPA React/Vite
+│   ├── tests/                # Testes end-to-end com Playwright
+│   ├── package.json          # Dependências e scripts npm do frontend
+│   └── vite.config.js        # Configuração do bundler Vite
+├── scripts/                  # Orquestração local (dev.py, start_supabase.py, render_legal.py)
+├── supabase/                 # Migrações SQL (RLS, triggers, RPCs), config.toml e seed inicial
+├── .env.example              # Modelo de variáveis de ambiente
+├── Makefile                  # Atalhos de setup, execução local, banco e testes
+├── render.yaml               # Manifesto de implantação da API no Render
+├── sonar-project.properties  # Configuração de análise e cobertura do SonarQube
+└── README.md
+```
+
 ### Desenvolvimento produtivo e execução simplificada
 
 O ambiente local do Agenda UnB utiliza **GNU Make**, **Supabase CLI** e **Docker**, permitindo que qualquer pessoa contribuidora suba o banco de dados, o backend e o frontend com poucos comandos e veja suas alterações em tempo real:
@@ -102,4 +133,5 @@ O Agenda UnB é um projeto de código aberto da disciplina de **Métodos de Dese
 
 ## Termos de uso e privacidade
 
-Para mais informações sobre as políticas adotadas no Agenda UnB, cheque em: [Política de Privacidade](docs/produto/politica-de-privacidade.md) · [Termos de Uso](docs/produto/termos-de-uso.md).
+Para mais informações sobre as políticas adotadas no Agenda UnB, cheque em:
+[Política de Privacidade](docs/produto/politica-de-privacidade.md) · [Termos de Uso](docs/produto/termos-de-uso.md).
