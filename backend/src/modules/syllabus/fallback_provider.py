@@ -10,10 +10,50 @@ from src.modules.syllabus.extraction import validate_candidates
 from src.modules.syllabus.processing_config import ProcessingConfig, ProcessingError
 
 FALLBACK_PROVIDERS = {
-    "groq": ("https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile"),
+    "groq": ("https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-120b"),
     "openrouter": ("https://openrouter.ai/api/v1/chat/completions", "openrouter/free"),
     "mistral": ("https://api.mistral.ai/v1/chat/completions", "mistral-small-latest"),
 }
+
+
+_TAG_SANITIZE_RE = re.compile(r"[^a-z0-9_]+")
+_MARKDOWN_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$", re.DOTALL | re.IGNORECASE)
+
+
+def _fallback_error_reason(response: httpx.Response) -> str:
+    base = f"fallback_http_{response.status_code}"
+    try:
+        payload = json.loads(response.read()[:4096])
+    except Exception:
+        return base
+    err = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(err, dict):
+        return base
+    combined = " ".join(
+        str(err.get(field) or "")
+        for field in ("code", "type", "message")
+    ).lower()
+    for needle, label in (
+        ("api key", "api_key"),
+        ("api_key", "api_key"),
+        ("authentication", "api_key"),
+        ("rate limit", "rate_limit"),
+        ("rate_limit", "rate_limit"),
+        ("model", "model"),
+        ("quota", "quota"),
+        ("billing", "billing"),
+        ("response_format", "response_format"),
+        ("context_length", "context_length"),
+    ):
+        if needle in combined:
+            return f"{base}_{label}"[:40]
+    for field in ("code", "type"):
+        raw = err.get(field)
+        if isinstance(raw, str):
+            tag = _TAG_SANITIZE_RE.sub("_", raw.lower()).strip("_")
+            if tag:
+                return f"{base}_{tag}"[:40]
+    return base
 
 
 class OpenAICompatibleFallbackProvider:
@@ -61,7 +101,7 @@ class OpenAICompatibleFallbackProvider:
                     status = response.status_code
                     raise ProcessingError("falha_ia", retryable=status == 429 or status >= 500,
                                           rate_limited=status == 429,
-                                          reason=f"fallback_http_{status}")
+                                          reason=_fallback_error_reason(response))
                 body = bytearray()
                 for chunk in response.iter_bytes():
                     body.extend(chunk)
@@ -71,7 +111,12 @@ class OpenAICompatibleFallbackProvider:
                         raise ProcessingError("tempo_esgotado", retryable=True, reason="fallback_timeout")
             data = json.loads(body)
             content = data["choices"][0]["message"]["content"]
-            if not isinstance(content, str) or not content:
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("empty response")
+            fenced = _MARKDOWN_FENCE_RE.match(content)
+            if fenced:
+                content = fenced.group(1).strip()
+            if not content:
                 raise ValueError("empty response")
             return content
         except ProcessingError:

@@ -16,7 +16,7 @@ from src.database.models import AssessmentCandidate, Syllabus, SyllabusVersion
 from src.modules.syllabus.versions import private_version
 from src.modules.syllabus.extraction import extract_pages
 from src.modules.syllabus.minimization import minimize, minimize_with_count
-from src.modules.syllabus.processing_config import ProcessingConfig, ProcessingError
+from src.modules.syllabus.processing_config import FALLBACK_PROVIDER_ALLOWLIST, ProcessingConfig, ProcessingError
 
 MAX_TEXT_BYTES = 40000
 
@@ -166,6 +166,8 @@ def _preview_provider_label() -> str:
     if fallback_provider not in _FALLBACK_PROVIDER_LABELS or not fallback_key:
         return "Google Gemini API"
     if fallback_provider == "openrouter" and fallback_model not in ("", "openrouter/free") and not fallback_model.endswith(":free"):
+        return "Google Gemini API"
+    if fallback_provider in FALLBACK_PROVIDER_ALLOWLIST and fallback_model and fallback_model not in FALLBACK_PROVIDER_ALLOWLIST[fallback_provider]:
         return "Google Gemini API"
     return f"Google Gemini API (contingência: {_FALLBACK_PROVIDER_LABELS[fallback_provider]})"
 

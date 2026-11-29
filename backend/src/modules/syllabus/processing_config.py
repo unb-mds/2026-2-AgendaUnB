@@ -17,9 +17,13 @@ ERROR_MESSAGES = {
     "erro_interno": "Não foi possível concluir o processamento. Use o cadastro manual.",
 }
 FALLBACK_PROVIDER_DEFAULTS = {
-    "groq": "llama-3.3-70b-versatile",
+    "groq": "openai/gpt-oss-120b",
     "openrouter": "openrouter/free",
     "mistral": "mistral-small-latest",
+}
+FALLBACK_PROVIDER_ALLOWLIST = {
+    "groq": frozenset({"openai/gpt-oss-120b", "openai/gpt-oss-20b"}),
+    "mistral": frozenset({"mistral-small-latest"}),
 }
 
 
@@ -39,7 +43,7 @@ class ProcessingConfig:
     fallback_provider: str = ""
     fallback_api_key: str = field(default="", repr=False)
     fallback_model: str = ""
-    fallback_timeout_seconds: float = 8.0
+    fallback_timeout_seconds: float = 15.0
     provider_terms_ready: bool = False
     timeout_seconds: float = 25
     attempt_timeout_seconds: float = 35
@@ -94,7 +98,7 @@ class ProcessingConfig:
             raise ValueError("Nome do modelo de contingência inválido.")
         if self.fallback_provider == "openrouter" and self.fallback_model != "openrouter/free" and not self.fallback_model.endswith(":free"):
             raise ValueError("OpenRouter só permite modelos gratuitos :free.")
-        if self.fallback_provider in ("groq", "mistral") and self.fallback_model != FALLBACK_PROVIDER_DEFAULTS[self.fallback_provider]:
+        if self.fallback_provider in FALLBACK_PROVIDER_ALLOWLIST and self.fallback_model not in FALLBACK_PROVIDER_ALLOWLIST[self.fallback_provider]:
             raise ValueError("O modelo configurado não pertence à allowlist gratuita do provedor.")
 
     @property
@@ -121,7 +125,7 @@ class ProcessingConfig:
             fallback_provider=source.get("SYLLABUS_FALLBACK_PROVIDER", "").strip().lower(),
             fallback_api_key=source.get("SYLLABUS_FALLBACK_API_KEY", "").strip().strip('"').strip("'"),
             fallback_model=source.get("SYLLABUS_FALLBACK_MODEL", "").strip(),
-            fallback_timeout_seconds=float(source.get("SYLLABUS_FALLBACK_TIMEOUT_SECONDS", "8")),
+            fallback_timeout_seconds=float(source.get("SYLLABUS_FALLBACK_TIMEOUT_SECONDS", "15")),
             timeout_seconds=float(source.get("SYLLABUS_AI_TIMEOUT_SECONDS", "25")),
             attempt_timeout_seconds=float(source.get("SYLLABUS_ATTEMPT_TIMEOUT_SECONDS", "35")),
             max_attempts=int(source.get("SYLLABUS_MAX_ATTEMPTS", "3")),
