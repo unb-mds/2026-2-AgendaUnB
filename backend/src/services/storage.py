@@ -126,6 +126,40 @@ class SupabaseStorageService:
         logger.warning("Storage recusou remoção (HTTP %s).", response.status_code)
         return False
 
+    _STORAGE_LIST_ERROR = "Não foi possível verificar arquivos no armazenamento."
+
+    def _fetch_storage_page(self, list_url: str, headers: dict[str, str], payload: dict) -> list[dict]:
+        try:
+            response = httpx.post(list_url, headers=headers, json=payload, timeout=10.0)
+        except httpx.RequestError as exc:
+            logger.warning("Falha ao listar objetos no Storage (%s).", type(exc).__name__)
+            raise HTTPException(status_code=503, detail=self._STORAGE_LIST_ERROR) from exc
+        if response.status_code != 200:
+            logger.warning("Storage recusou listagem (HTTP %s).", response.status_code)
+            raise HTTPException(status_code=503, detail=self._STORAGE_LIST_ERROR)
+        try:
+            items = response.json()
+        except ValueError as exc:
+            logger.warning("Resposta inválida do Storage na listagem (%s).", type(exc).__name__)
+            raise HTTPException(status_code=503, detail=self._STORAGE_LIST_ERROR) from exc
+        if not isinstance(items, list):
+            raise HTTPException(status_code=503, detail=self._STORAGE_LIST_ERROR)
+        return items
+
+    @staticmethod
+    def _collect_storage_keys(items: list, clean_prefix: str) -> list[str]:
+        collected: list[str] = []
+        for item in items:
+            if not isinstance(item, dict) or item.get("id") is None:
+                continue
+            name = str(item.get("name") or "").lstrip("/")
+            if not name:
+                continue
+            collected.append(
+                f"{clean_prefix}/{name}" if clean_prefix and not name.startswith(f"{clean_prefix}/") else name
+            )
+        return collected
+
     def list_prefix(self, prefix: str, *, page_size: int = 100) -> list[str]:
         """Lista objetos no bucket privado sob o prefixo informado."""
         clean_prefix = self.normalize_path(prefix)
@@ -140,43 +174,8 @@ class SupabaseStorageService:
                 "offset": offset,
                 "sortBy": {"column": "name", "order": "asc"},
             }
-            try:
-                response = httpx.post(list_url, headers=headers, json=payload, timeout=10.0)
-            except httpx.RequestError as exc:
-                logger.warning("Falha ao listar objetos no Storage (%s).", type(exc).__name__)
-                raise HTTPException(
-                    status_code=503,
-                    detail="Não foi possível verificar arquivos no armazenamento.",
-                ) from exc
-            if response.status_code != 200:
-                logger.warning("Storage recusou listagem (HTTP %s).", response.status_code)
-                raise HTTPException(
-                    status_code=503,
-                    detail="Não foi possível verificar arquivos no armazenamento.",
-                )
-            try:
-                items = response.json()
-            except ValueError as exc:
-                logger.warning("Resposta inválida do Storage na listagem (%s).", type(exc).__name__)
-                raise HTTPException(
-                    status_code=503,
-                    detail="Não foi possível verificar arquivos no armazenamento.",
-                ) from exc
-            if not isinstance(items, list):
-                raise HTTPException(
-                    status_code=503,
-                    detail="Não foi possível verificar arquivos no armazenamento.",
-                )
-            for item in items:
-                if not isinstance(item, dict) or item.get("id") is None:
-                    continue
-                name = str(item.get("name") or "").lstrip("/")
-                if not name:
-                    continue
-                if clean_prefix and not name.startswith(f"{clean_prefix}/"):
-                    results.append(f"{clean_prefix}/{name}")
-                else:
-                    results.append(name)
+            items = self._fetch_storage_page(list_url, headers, payload)
+            results.extend(self._collect_storage_keys(items, clean_prefix))
             if len(items) < page_size:
                 break
             offset += page_size
@@ -226,5 +225,5 @@ class SupabaseStorageService:
             raise HTTPException(status_code=503, detail="Armazenamento indisponível.") from None
 
 
-def get_storage_service(current_user: CurrentUser = Depends(get_current_user)) -> SupabaseStorageService:
+def get_storage_service(_: CurrentUser = Depends(get_current_user)) -> SupabaseStorageService:
     return SupabaseStorageService()

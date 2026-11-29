@@ -37,6 +37,9 @@ from src.modules.events.schemas import (
 
 router = APIRouter(tags=["events"])
 PUBLIC_EVENTS_CACHE_CONTROL = "public, max-age=60, s-maxage=300, stale-while-revalidate=600"
+_EVENT_NOT_FOUND = "Evento não encontrado"
+_PERSONAL_EVENT_NOT_FOUND = "Evento pessoal não encontrado"
+_TAXONOMY_422 = {"description": "Campus ou categoria não encontrado"}
 
 # Cada sugestão ocupa a fila de moderação e gera notificação. O teto impede
 # que uma única conta inunde a fila; decididas as pendentes, a conta volta a sugerir.
@@ -212,7 +215,7 @@ def _category_read(category: Category) -> CategoryRead:
     )
 
 
-@router.get("/categories", response_model=list[CategoryRead])
+@router.get("/categories")
 def list_categories(db: Session = Depends(get_db)) -> list[CategoryRead]:
     categories = db.scalars(
         select(Category).order_by(func.lower(Category.nome).asc(), Category.id.asc())
@@ -220,7 +223,7 @@ def list_categories(db: Session = Depends(get_db)) -> list[CategoryRead]:
     return [_category_read(category) for category in categories]
 
 
-@router.post("/categories", response_model=CategoryRead, status_code=201)
+@router.post("/categories", status_code=201, responses={409: {"description": "Categoria já existente"}})
 def create_category(
     payload: CategoryCreate,
     db: Session = Depends(get_db),
@@ -238,7 +241,7 @@ def create_category(
     return _category_read(category)
 
 
-@router.delete("/categories/{category_id}", status_code=204)
+@router.delete("/categories/{category_id}", status_code=204, responses={404: {"description": "Categoria não encontrada"}, 409: {"description": "Categoria em uso"}})
 def delete_category(
     category_id: UUID,
     db: Session = Depends(get_db),
@@ -263,7 +266,7 @@ def delete_category(
     return Response(status_code=204)
 
 
-@router.get("/events", response_model=list[EventRead])
+@router.get("/events", responses={422: {"description": "Parâmetros de data inválidos"}})
 def list_public_events(
     response: Response,
     campus: Annotated[str | None, Query(min_length=2, max_length=120)] = None,
@@ -318,7 +321,7 @@ def list_public_events(
     return [_public_read(event) for event in events]
 
 
-@router.get("/events/{event_id}", response_model=EventRead)
+@router.get("/events/{event_id}", responses={404: {"description": _EVENT_NOT_FOUND}})
 def get_public_event(
     event_id: UUID,
     response: Response,
@@ -334,41 +337,37 @@ def get_public_event(
         )
     )
     if event is None:
-        raise HTTPException(status_code=404, detail="Evento não encontrado")
+        raise HTTPException(status_code=404, detail=_EVENT_NOT_FOUND)
     response.headers["Cache-Control"] = PUBLIC_EVENTS_CACHE_CONTROL
     return _public_read(event)
 
 
-@router.post("/events/{event_id}/outbound-clicks", response_model=OutboundClickRead)
-def register_outbound_click(
-    event_id: UUID,
-    payload: OutboundClickCreate,
-    db: Session = Depends(get_db),
-) -> OutboundClickRead:
-    if db.get_bind().dialect.name == "postgresql":
-        try:
-            data = db.execute(
-                text("select public.registrar_redirecionamento_evento(:e, :c)"),
-                {"e": event_id, "c": payload.click_id},
-            ).scalar_one()
-            db.commit()
-        except DBAPIError as exc:
-            db.rollback()
-            sqlstate = getattr(exc.orig, "sqlstate", None)
-            if sqlstate == "P0002":
-                raise HTTPException(status_code=404, detail="Evento não encontrado") from None
-            if sqlstate == "22023":
-                raise HTTPException(
-                    status_code=422,
-                    detail="Este evento não possui link oficial disponível",
-                ) from None
-            raise
-        return OutboundClickRead(
-            external_url=data["external_url"],
-            outbound_clicks_count=int(data.get("outbound_clicks_count") or 0),
-            incremented=bool(data.get("incremented")),
-        )
+def _register_outbound_click_postgres(db: Session, event_id: UUID, click_id: UUID) -> OutboundClickRead:
+    try:
+        data = db.execute(
+            text("select public.registrar_redirecionamento_evento(:e, :c)"),
+            {"e": event_id, "c": click_id},
+        ).scalar_one()
+        db.commit()
+    except DBAPIError as exc:
+        db.rollback()
+        sqlstate = getattr(exc.orig, "sqlstate", None)
+        if sqlstate == "P0002":
+            raise HTTPException(status_code=404, detail=_EVENT_NOT_FOUND) from None
+        if sqlstate == "22023":
+            raise HTTPException(
+                status_code=422,
+                detail="Este evento não possui link oficial disponível",
+            ) from None
+        raise
+    return OutboundClickRead(
+        external_url=data["external_url"],
+        outbound_clicks_count=int(data.get("outbound_clicks_count") or 0),
+        incremented=bool(data.get("incremented")),
+    )
 
+
+def _register_outbound_click_fallback(db: Session, event_id: UUID, click_id: UUID) -> OutboundClickRead:
     event = db.scalar(
         select(PublicEvent).where(
             PublicEvent.id == event_id,
@@ -376,17 +375,17 @@ def register_outbound_click(
         )
     )
     if event is None:
-        raise HTTPException(status_code=404, detail="Evento não encontrado")
+        raise HTTPException(status_code=404, detail=_EVENT_NOT_FOUND)
     if not _is_valid_http_url(event.external_url):
         raise HTTPException(
             status_code=422,
             detail="Este evento não possui link oficial disponível",
         )
 
-    key = (event_id, payload.click_id)
+    key = (event_id, click_id)
     incremented = False
     if db.get(EventClick, key) is None:
-        db.add(EventClick(event_id=event_id, click_id=payload.click_id))
+        db.add(EventClick(event_id=event_id, click_id=click_id))
         event.outbound_clicks_count = (event.outbound_clicks_count or 0) + 1
         try:
             db.commit()
@@ -400,7 +399,7 @@ def register_outbound_click(
                 )
             )
             if event is None:
-                raise HTTPException(status_code=404, detail="Evento não encontrado")
+                raise HTTPException(status_code=404, detail=_EVENT_NOT_FOUND)
 
     return OutboundClickRead(
         external_url=event.external_url.strip(),
@@ -409,7 +408,21 @@ def register_outbound_click(
     )
 
 
-@router.post("/events", response_model=EventRead, status_code=201)
+@router.post(
+    "/events/{event_id}/outbound-clicks",
+    responses={404: {"description": _EVENT_NOT_FOUND}, 422: {"description": "Evento sem link oficial"}},
+)
+def register_outbound_click(
+    event_id: UUID,
+    payload: OutboundClickCreate,
+    db: Session = Depends(get_db),
+) -> OutboundClickRead:
+    if db.get_bind().dialect.name == "postgresql":
+        return _register_outbound_click_postgres(db, event_id, payload.click_id)
+    return _register_outbound_click_fallback(db, event_id, payload.click_id)
+
+
+@router.post("/events", status_code=201, responses={422: _TAXONOMY_422})
 def create_public_event(
     payload: EventCreate,
     db: Session = Depends(get_db),
@@ -436,7 +449,10 @@ def create_public_event(
     return _public_read(event)
 
 
-@router.put("/events/{event_id}", response_model=EventRead)
+@router.put(
+    "/events/{event_id}",
+    responses={403: {"description": "Sem permissão para editar"}, 404: {"description": _EVENT_NOT_FOUND}, 422: _TAXONOMY_422},
+)
 def update_public_event(
     event_id: UUID,
     payload: EventUpdate,
@@ -453,7 +469,7 @@ def update_public_event(
         )
     )
     if event is None:
-        raise HTTPException(status_code=404, detail="Evento não encontrado")
+        raise HTTPException(status_code=404, detail=_EVENT_NOT_FOUND)
     if current_user.role != "admin" and event.author_id != current_user.id:
         raise HTTPException(status_code=403, detail="Apenas o autor ou um administrador pode editar este evento")
 
@@ -488,7 +504,11 @@ def update_public_event(
     return _public_read(updated)
 
 
-@router.delete("/events/{event_id}", status_code=204)
+@router.delete(
+    "/events/{event_id}",
+    status_code=204,
+    responses={403: {"description": "Sem permissão para excluir"}, 404: {"description": _EVENT_NOT_FOUND}},
+)
 def delete_public_event(
     event_id: UUID,
     db: Session = Depends(get_db),
@@ -496,7 +516,7 @@ def delete_public_event(
 ) -> Response:
     event = db.get(PublicEvent, event_id)
     if event is None:
-        raise HTTPException(status_code=404, detail="Evento não encontrado")
+        raise HTTPException(status_code=404, detail=_EVENT_NOT_FOUND)
     if current_user.role != "admin" and event.author_id != current_user.id:
         raise HTTPException(status_code=403, detail="Apenas o autor ou um administrador pode excluir este evento")
     _cancel_sqlite_pending_reminders(db, public_event_id=event_id)
@@ -505,7 +525,7 @@ def delete_public_event(
     return Response(status_code=204)
 
 
-@router.get("/me/published-event-ids", response_model=list[UUID])
+@router.get("/me/published-event-ids")
 def list_own_published_event_ids(
     db: Session = Depends(get_db),
     current_user: CurrentUser = Depends(require_event_manager),
@@ -517,7 +537,15 @@ def list_own_published_event_ids(
     ))
 
 
-@router.post("/suggestions", response_model=EventRead, status_code=201)
+@router.post(
+    "/suggestions",
+    status_code=201,
+    responses={
+        403: {"description": "Apenas estudantes enviam sugestões"},
+        422: _TAXONOMY_422,
+        429: {"description": "Limite de sugestões pendentes atingido"},
+    },
+)
 def suggest_event(
     payload: EventCreate,
     db: Session = Depends(get_db),
@@ -557,7 +585,7 @@ def suggest_event(
     return _public_read(event)
 
 
-@router.get("/me/saved-events", response_model=list[EventRead])
+@router.get("/me/saved-events")
 def list_saved_events(
     current_user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -572,7 +600,7 @@ def list_saved_events(
     return [_public_read(event) for event in events]
 
 
-@router.get("/me/saved-events/{event_id}", response_model=SavedEventStatus)
+@router.get("/me/saved-events/{event_id}")
 def get_saved_event_status(
     event_id: UUID,
     current_user: CurrentUser = Depends(get_current_user),
@@ -587,7 +615,7 @@ def get_saved_event_status(
     return SavedEventStatus(saved=saved is not None)
 
 
-@router.put("/me/saved-events/{event_id}", response_model=SavedEventStatus)
+@router.put("/me/saved-events/{event_id}", responses={404: {"description": _EVENT_NOT_FOUND}})
 def save_public_event(
     event_id: UUID,
     current_user: CurrentUser = Depends(get_current_user),
@@ -597,7 +625,7 @@ def save_public_event(
         PublicEvent.id == event_id, PublicEvent.status == "aprovado"
     ))
     if event is None:
-        raise HTTPException(status_code=404, detail="Evento não encontrado")
+        raise HTTPException(status_code=404, detail=_EVENT_NOT_FOUND)
     key = (current_user.id, event_id)
     if db.get(SavedPublicEvent, key) is None:
         db.add(SavedPublicEvent(user_id=current_user.id, event_id=event_id))
@@ -635,7 +663,7 @@ def remove_saved_event(
     return Response(status_code=204)
 
 
-@router.get("/me/events", response_model=list[PersonalEventRead])
+@router.get("/me/events")
 def list_personal_events(
     current_user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -649,7 +677,7 @@ def list_personal_events(
     return [_personal_read(event) for event in events]
 
 
-@router.get("/me/events/{event_id}", response_model=PersonalEventRead)
+@router.get("/me/events/{event_id}", responses={404: {"description": _PERSONAL_EVENT_NOT_FOUND}})
 def get_personal_event(
     event_id: UUID,
     current_user: CurrentUser = Depends(get_current_user),
@@ -664,11 +692,11 @@ def get_personal_event(
         .options(joinedload(PersonalEvent.campus), joinedload(PersonalEvent.category))
     )
     if event is None:
-        raise HTTPException(status_code=404, detail="Evento pessoal não encontrado")
+        raise HTTPException(status_code=404, detail=_PERSONAL_EVENT_NOT_FOUND)
     return _personal_read(event)
 
 
-@router.post("/me/events", response_model=PersonalEventRead, status_code=201)
+@router.post("/me/events", status_code=201, responses={422: _TAXONOMY_422})
 def create_personal_event(
     payload: PersonalEventCreate,
     current_user: CurrentUser = Depends(get_current_user),
@@ -700,7 +728,7 @@ def create_personal_event(
     return _personal_read(event)
 
 
-@router.put("/me/events/{event_id}", response_model=PersonalEventRead)
+@router.put("/me/events/{event_id}", responses={404: {"description": _PERSONAL_EVENT_NOT_FOUND}, 422: _TAXONOMY_422})
 def update_personal_event(
     event_id: UUID,
     payload: PersonalEventUpdate,
@@ -714,7 +742,7 @@ def update_personal_event(
         )
     )
     if event is None:
-        raise HTTPException(status_code=404, detail="Evento pessoal não encontrado")
+        raise HTTPException(status_code=404, detail=_PERSONAL_EVENT_NOT_FOUND)
 
     event.title = payload.title
     event.description = payload.description
@@ -737,7 +765,7 @@ def update_personal_event(
     return _personal_read(event)
 
 
-@router.delete("/me/events/{event_id}", status_code=204)
+@router.delete("/me/events/{event_id}", status_code=204, responses={404: {"description": _PERSONAL_EVENT_NOT_FOUND}})
 def delete_personal_event(
     event_id: UUID,
     current_user: CurrentUser = Depends(get_current_user),
@@ -750,7 +778,7 @@ def delete_personal_event(
         )
     )
     if event is None:
-        raise HTTPException(status_code=404, detail="Evento pessoal não encontrado")
+        raise HTTPException(status_code=404, detail=_PERSONAL_EVENT_NOT_FOUND)
     _cancel_sqlite_pending_reminders(
         db,
         user_id=current_user.id,

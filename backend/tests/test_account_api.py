@@ -627,7 +627,8 @@ def test_account_deletion_mid_job_and_classmate_copies_safe(api):
     )
     worker = SyllabusWorker(SessionLocal, None, None, cfg)
     lease = worker.claim()
-    assert lease is not None and lease.id == syl_id
+    assert lease is not None
+    assert lease.id == syl_id
 
     # Conta excluída enquanto a extração está em andamento.
     del_res = client.request("DELETE", "/api/v1/me", json={"confirmation": "EXCLUIR MINHA CONTA"})
@@ -702,10 +703,14 @@ def test_descartar_pdfs_dry_run_and_execute_skips_pending_and_is_idempotent(api,
         assert len(called_deletes) == 2
 
         rows = {row.file_name: row for row in db.query(Syllabus).all()}
-        assert rows["a.pdf"].file_path is None and rows["a.pdf"].discarded_at is not None
-        assert rows["b.pdf"].arquivo_url is None and rows["b.pdf"].discarded_at is not None
-        assert rows["c.pdf"].file_path is not None and rows["c.pdf"].discarded_at is None
-        assert rows["d.pdf"].file_path is not None and rows["d.pdf"].discarded_at is None
+        assert rows["a.pdf"].file_path is None
+        assert rows["a.pdf"].discarded_at is not None
+        assert rows["b.pdf"].arquivo_url is None
+        assert rows["b.pdf"].discarded_at is not None
+        assert rows["c.pdf"].file_path is not None
+        assert rows["c.pdf"].discarded_at is None
+        assert rows["d.pdf"].file_path is not None
+        assert rows["d.pdf"].discarded_at is None
 
         rerun = discard_legacy_pdfs(db, storage, execute=False)
         assert rerun == {"dry_run": True, "eligible": 0, "discarded": 0, "failed": 0}

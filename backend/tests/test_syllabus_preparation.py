@@ -51,7 +51,8 @@ def test_raw_text_prepares_without_queueing_or_persisting_pdf(api):
     assert preview["authorizationRequired"] is True
     with api[1]() as db:
         plan = db.get(Syllabus, UUID(sid))
-        assert plan.file_path is None and plan.approved_pages is None
+        assert plan.file_path is None
+        assert plan.approved_pages is None
         assert plan.authorized_at is None
     worker = SyllabusWorker(api[1], None, None, ProcessingConfig(), runner=process_document)
     assert worker.claim() is None
@@ -286,7 +287,8 @@ def test_redacted_count_distinguishes_old_records_from_zero_and_survives_edit(ap
     assert api[0].post(f"/api/v1/syllabus/{sid}/extractions",
                        json=approval(preview, pages=edited, textHash=text_hash(edited))).status_code == 202
     reviewed = api[0].get(f"/api/v1/syllabus/{sid}/text").json()
-    assert reviewed["redactedCount"] == 1 and reviewed["pages"] == edited
+    assert reviewed["redactedCount"] == 1
+    assert reviewed["pages"] == edited
     assert api[0].get(f"/api/v1/syllabus/{sid}").json()["redactedCount"] == 1
 
     old_sid, clean = prepare(api, f"[identificador removido]\n{TEXT}")
@@ -311,8 +313,10 @@ def test_approved_text_is_exact_private_and_idempotent(api, monkeypatch):
     assert api[0].post(f"/api/v1/syllabus/{sid}/extractions", json=payload).status_code == 202
     assert api[0].post(f"/api/v1/syllabus/{sid}/extractions", json=payload).status_code == 202
     worker = SyllabusWorker(api[1], None, Provider(), ProcessingConfig(), runner=process_document)
-    assert worker.run_once() and not worker.run_once()
-    assert received[0].texto == TEXT and received[0].pagina is None
+    assert worker.run_once()
+    assert not worker.run_once()
+    assert received[0].texto == TEXT
+    assert received[0].pagina is None
     with api[1]() as db:
         assert len(db.scalars(select(AssessmentCandidate)).all()) == 1
         assert not db.scalars(select(PersonalEvent)).all()
@@ -362,7 +366,8 @@ def test_pdf_temporary_is_closed_before_text_is_persisted(api, monkeypatch):
         await original_close(file)
         closed.append(file.file.closed)
     def register(**kwargs):
-        assert closed and all(closed)
+        assert closed
+        assert all(closed)
         assert "content" not in kwargs
         return original_register(**kwargs)
     monkeypatch.setattr(UploadFile, "close", close)
@@ -370,7 +375,8 @@ def test_pdf_temporary_is_closed_before_text_is_persisted(api, monkeypatch):
     response = api[0].post("/api/v1/syllabus/upload", data={"offering_id": "70000000-0000-4000-8000-000000000071"}, files={
         "file": ("sintetico.pdf", make_pdf([TEXT]), "application/pdf")})
     assert response.status_code == 202
-    assert closed and all(closed)
+    assert closed
+    assert all(closed)
 
 
 def test_human_review_wait_does_not_consume_processing_sla(api, monkeypatch):
@@ -399,8 +405,10 @@ def test_provider_requires_terms_gate_before_http(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Não pode chamar HTTP antes da liberação S7-B02")
     monkeypatch.setattr(httpx.Client, "stream", unexpected)
+    provider = GeminiProvider(ProcessingConfig(api_key="synthetic-key"))
+    pages = [TextPage(None, TEXT)]
     with pytest.raises(ProcessingError):
-        GeminiProvider(ProcessingConfig(api_key="synthetic-key")).extract([TextPage(None, TEXT)])
+        provider.extract(pages)
 
 
 @pytest.mark.parametrize("title", ["Aula sobre prova", "Bibliografia de prova", "Leitura para trabalho"])
@@ -416,9 +424,11 @@ def test_classes_and_bibliography_do_not_become_candidates(title):
 def test_other_assessment_types_are_rejected():
     from src.modules.syllabus.extraction import TextPage, validate_candidates
     from src.modules.syllabus.processing_config import ProcessingError
+    payload = json.dumps({"candidatos": [{"titulo": "Seminario", "tipo": "seminario",
+        "pagina_origem": None, "trecho_origem": "Seminario"}]})
+    pages = [TextPage(None, "Seminario")]
     with pytest.raises(ProcessingError):
-        validate_candidates(json.dumps({"candidatos": [{"titulo": "Seminario", "tipo": "seminario",
-            "pagina_origem": None, "trecho_origem": "Seminario"}]}), [TextPage(None, "Seminario")])
+        validate_candidates(payload, pages)
 
 
 def test_snapshot_hash_is_stable_after_jsonb_reorders_keys():
@@ -446,7 +456,8 @@ def test_preparation_failure_closes_pdf_and_leaves_no_job(api, monkeypatch, fail
     response = api[0].post("/api/v1/syllabus/upload", data={"offering_id": "70000000-0000-4000-8000-000000000071"}, files={
         "file": ("sintetico.pdf", make_pdf([TEXT]), "application/pdf")})
     assert response.status_code == 422
-    assert closed and all(closed)
+    assert closed
+    assert all(closed)
     with api[1]() as db:
         assert db.scalar(select(Syllabus)) is None
 
@@ -491,12 +502,14 @@ def test_reprocessing_preserves_shared_version_and_pins_private_output(api, monk
         assert plan.approved_version_id != first_version
         assert db.get(SyllabusVersion, plan.approved_version_id).visibility == "privada"
         candidates = db.scalars(select(AssessmentCandidate)).all()
-        assert len(candidates) == 2 and all(row.status == "pendente" for row in candidates)
+        assert len(candidates) == 2
+        assert all(row.status == "pendente" for row in candidates)
         assert len({row.version_id for row in candidates}) == 2
     response = api[0].get(f"/api/v1/syllabus/{sid}").json()
     assert len(response["candidates"]) == 1
     candidate = response["candidates"][0]
-    assert candidate["suggestedDate"] == "2026-11-10" and candidate["suggestedTime"] == "14:00:00"
+    assert candidate["suggestedDate"] == "2026-11-10"
+    assert candidate["suggestedTime"] == "14:00:00"
     assert candidate["startsAt"] is None  # Nenhum fuso ou instante é inferido.
 
 

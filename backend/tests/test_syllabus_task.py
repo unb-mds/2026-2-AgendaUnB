@@ -66,34 +66,45 @@ def test_entire_attempt_has_deadline_and_leaves_no_child(stage):
     before = {child.pid for child in multiprocessing.active_children()}
     started = time.monotonic()
     config = replace(ProcessingConfig(), attempt_timeout_seconds=3)
+    storage = SyntheticStorage(stage, reached)
+    provider = SyntheticProvider(stage, reached)
     with pytest.raises(ProcessingError) as caught:
-        run_isolated("sintetico.pdf", SyntheticStorage(stage, reached), SyntheticProvider(stage, reached), config)
+        run_isolated("sintetico.pdf", storage, provider, config)
     assert reached.is_set(), "O subprocesso precisa ter chegado à etapa que simula travamento"
-    assert caught.value.code == "tempo_esgotado" and caught.value.retryable
+    assert caught.value.code == "tempo_esgotado"
+    assert caught.value.retryable
     assert time.monotonic() - started < 6
     assert {child.pid for child in multiprocessing.active_children()} <= before
 
 
 def test_child_exception_does_not_expose_document(capsys):
+    storage = SyntheticStorage()
+    provider = SyntheticProvider("exception")
+    config = ProcessingConfig()
     with pytest.raises(ProcessingError) as caught:
-        run_isolated("sintetico.pdf", SyntheticStorage(), SyntheticProvider("exception"), ProcessingConfig())
+        run_isolated("sintetico.pdf", storage, provider, config)
     assert caught.value.code == "erro_interno"
     assert "PRIVATE_CONTENT" not in str(caught.value) + str(capsys.readouterr())
 
 
 def test_attempt_deadline_must_expire_before_lease():
+    config = ProcessingConfig()
     with pytest.raises(ValueError):
-        replace(ProcessingConfig(), attempt_timeout_seconds=90)
+        replace(config, attempt_timeout_seconds=90)
 
 
 def test_run_in_worker_enforces_deadline_and_sanitizes_errors(capsys):
     pages = [{"pagina": 1, "texto": "Plano sintético, sem cronograma."}]
     output = run_in_worker(pages, None, SyntheticProvider(), ProcessingConfig())
-    assert output.page_count == 1 and output.extraction.candidates == []
+    assert output.page_count == 1
+    assert output.extraction.candidates == []
 
+    failing_provider = SyntheticProvider("exception")
+    config = ProcessingConfig()
     with pytest.raises(ProcessingError) as caught:
-        run_in_worker(pages, None, SyntheticProvider("exception"), ProcessingConfig())
-    assert caught.value.code == "erro_interno" and caught.value.retryable
+        run_in_worker(pages, None, failing_provider, config)
+    assert caught.value.code == "erro_interno"
+    assert caught.value.retryable
     assert "PRIVATE_CONTENT" not in str(caught.value) + str(capsys.readouterr())
 
     started = time.monotonic()
@@ -104,8 +115,9 @@ def test_run_in_worker_enforces_deadline_and_sanitizes_errors(capsys):
             time.sleep(5)
             return '{"candidatos": []}'
 
+    slow_provider = SlowProvider()
     with pytest.raises(ProcessingError) as timed_out:
-        run_in_worker(pages, None, SlowProvider(), fast_config)
+        run_in_worker(pages, None, slow_provider, fast_config)
     assert timed_out.value.code == "tempo_esgotado"
     assert timed_out.value.retryable is True
     assert timed_out.value.reason == "attempt_timeout"
@@ -122,4 +134,5 @@ def test_run_in_worker_preserves_fallback_provider_metadata():
     output = run_in_worker(pages, None, provider, ProcessingConfig())
     assert output.provider_name == "groq"
     assert output.model_name == "llama-3.3-70b-versatile"
-    assert output.fallback_used and output.primary_error_reason == "http_503"
+    assert output.fallback_used
+    assert output.primary_error_reason == "http_503"

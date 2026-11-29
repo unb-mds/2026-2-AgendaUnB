@@ -117,11 +117,13 @@ async def handle_unexpected_error(request: Request, exc: Exception) -> JSONRespo
 allowed_origins = cors_origins(os.environ)
 
 # A última camada adicionada é a mais externa. Ordem de entrada da requisição:
-# cabeçalhos de segurança -> CORS -> limite de taxa -> limites de corpo -> rotas.
-# O CORS fica por fora dos limites para que 413/429 cheguem legíveis ao navegador.
+# CORS -> cabeçalhos de segurança -> limite de taxa -> limites de corpo -> rotas.
+# O CORS fica por fora dos limites e da cadeia para que preflights e erros
+# (413/429) recebam cabeçalhos CORS válidos conforme exigido pelo SonarQube (S8414).
 app.add_middleware(UploadLimitsMiddleware)
 app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(RateLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -132,14 +134,15 @@ app.add_middleware(
     expose_headers=["Retry-After"],
     max_age=600,
 )
-app.add_middleware(SecurityHeadersMiddleware)
 
-app.include_router(account_router, prefix="/api/v1")
-app.include_router(classes_router, prefix="/api/v1")
-app.include_router(events_router, prefix="/api/v1")
-app.include_router(google_calendar_router, prefix="/api/v1")
-app.include_router(reminders_router, prefix="/api/v1")
-app.include_router(syllabus_router, prefix="/api/v1")
+API_V1_PREFIX = "/api/v1"
+
+app.include_router(account_router, prefix=API_V1_PREFIX)
+app.include_router(classes_router, prefix=API_V1_PREFIX)
+app.include_router(events_router, prefix=API_V1_PREFIX)
+app.include_router(google_calendar_router, prefix=API_V1_PREFIX)
+app.include_router(reminders_router, prefix=API_V1_PREFIX)
+app.include_router(syllabus_router, prefix=API_V1_PREFIX)
 
 
 @app.get("/health", tags=["health"])

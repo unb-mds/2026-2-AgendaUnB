@@ -50,28 +50,34 @@ class EventInput(BaseModel):
     @model_validator(mode="after")
     def validate_date_mode(self) -> "EventInput":
         if self.all_day:
-            if self.starts_at is not None or self.ends_at is not None:
-                raise ValueError(
-                    "Eventos de dia inteiro devem informar start_date e end_date, sem starts_at ou ends_at"
-                )
-            if self.start_date is None:
-                raise ValueError("Informe a data inicial (start_date) para evento de dia inteiro")
-            if self.end_date is None:
-                self.end_date = self.start_date + timedelta(days=1)
-            elif self.end_date <= self.start_date:
-                raise ValueError("A data final (end_date exclusivo) deve ser posterior à data inicial")
-            self.starts_at = datetime.combine(self.start_date, time.min, tzinfo=BRASILIA_TZ)
-            self.ends_at = datetime.combine(self.end_date, time.min, tzinfo=BRASILIA_TZ)
+            self._validate_all_day()
         else:
-            if self.start_date is not None or self.end_date is not None:
-                raise ValueError(
-                    "Eventos com horário devem informar starts_at (e ends_at opcional), sem start_date ou end_date"
-                )
-            if self.starts_at is None:
-                raise ValueError("Informe data e hora com fuso horário (ISO 8601)")
-            if self.ends_at is not None and self.ends_at <= self.starts_at:
-                raise ValueError("O horário de término deve ser posterior ao início")
+            self._validate_timed()
         return self
+
+    def _validate_all_day(self) -> None:
+        if self.starts_at is not None or self.ends_at is not None:
+            raise ValueError(
+                "Eventos de dia inteiro devem informar start_date e end_date, sem starts_at ou ends_at"
+            )
+        if self.start_date is None:
+            raise ValueError("Informe a data inicial (start_date) para evento de dia inteiro")
+        if self.end_date is None:
+            self.end_date = self.start_date + timedelta(days=1)
+        elif self.end_date <= self.start_date:
+            raise ValueError("A data final (end_date exclusivo) deve ser posterior à data inicial")
+        self.starts_at = datetime.combine(self.start_date, time.min, tzinfo=BRASILIA_TZ)
+        self.ends_at = datetime.combine(self.end_date, time.min, tzinfo=BRASILIA_TZ)
+
+    def _validate_timed(self) -> None:
+        if self.start_date is not None or self.end_date is not None:
+            raise ValueError(
+                "Eventos com horário devem informar starts_at (e ends_at opcional), sem start_date ou end_date"
+            )
+        if self.starts_at is None:
+            raise ValueError("Informe data e hora com fuso horário (ISO 8601)")
+        if self.ends_at is not None and self.ends_at <= self.starts_at:
+            raise ValueError("O horário de término deve ser posterior ao início")
 
 
 class EventCreate(EventInput):

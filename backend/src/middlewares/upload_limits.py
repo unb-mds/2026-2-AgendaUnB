@@ -33,33 +33,14 @@ class UploadLimitsMiddleware:
             return
 
         try:
-            headers = dict(scope["headers"])
-            try:
-                declared_size = int(headers.get(b"content-length", b"0"))
-            except ValueError:
-                declared_size = 0
-            if declared_size > max_body_bytes:
+            if self._exceeds_declared_size(scope, max_body_bytes):
                 await reject(413, "O arquivo excede o tamanho máximo permitido.")
                 return
 
-            chunks = []
-            total = 0
-            while True:
-                message = await receive()
-                if message["type"] == "http.disconnect":
-                    return
-                if message["type"] != "http.request":
-                    continue
-                chunk = message.get("body", b"")
-                total += len(chunk)
-                if total > max_body_bytes:
-                    await reject(413, "O arquivo excede o tamanho máximo permitido.")
-                    return
-                chunks.append(chunk)
-                if not message.get("more_body", False):
-                    break
+            body = await self._read_bounded_body(receive, max_body_bytes, reject)
+            if body is None:
+                return
 
-            body = b"".join(chunks)
             delivered = False
 
             async def bounded_receive():
@@ -72,3 +53,31 @@ class UploadLimitsMiddleware:
             await self.app(scope, bounded_receive, send)
         finally:
             self.slots.release()
+
+    @staticmethod
+    def _exceeds_declared_size(scope, max_body_bytes: int) -> bool:
+        headers = dict(scope["headers"])
+        try:
+            declared_size = int(headers.get(b"content-length", b"0"))
+        except ValueError:
+            declared_size = 0
+        return declared_size > max_body_bytes
+
+    @staticmethod
+    async def _read_bounded_body(receive, max_body_bytes: int, reject) -> bytes | None:
+        chunks = []
+        total = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return None
+            if message["type"] != "http.request":
+                continue
+            chunk = message.get("body", b"")
+            total += len(chunk)
+            if total > max_body_bytes:
+                await reject(413, "O arquivo excede o tamanho máximo permitido.")
+                return None
+            chunks.append(chunk)
+            if not message.get("more_body", False):
+                return b"".join(chunks)

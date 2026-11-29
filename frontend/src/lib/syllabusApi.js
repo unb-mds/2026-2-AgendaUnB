@@ -19,6 +19,12 @@ async function syllabusRequest(path, { signal, timeout = 30000, ...options } = {
   }
 }
 
+function normalizeConfirmOptions(options) {
+  if (typeof options === 'string') return { idempotencyKey: options };
+  if (options && typeof options === 'object' && 'aborted' in options) return { signal: options };
+  return options || {};
+}
+
 export const syllabusApi = {
   async prepareText(text, signal, offeringId) {
     return normalizePlan(await syllabusRequest('/text', { method: 'POST', body: JSON.stringify({ text, offering_id: offeringId }), signal }));
@@ -55,11 +61,7 @@ export const syllabusApi = {
       idempotencyKey = crypto.randomUUID(),
       versionId,
       signal,
-    } = typeof options === 'string'
-      ? { idempotencyKey: options }
-      : options && typeof options === 'object' && 'aborted' in options
-        ? { signal: options }
-        : (options || {});
+    } = normalizeConfirmOptions(options);
     const payload = versionId ? { versionId, candidates } : { candidates };
     const result = await syllabusRequest(`/${encodeURIComponent(id)}/confirm`, {
       method: 'POST',

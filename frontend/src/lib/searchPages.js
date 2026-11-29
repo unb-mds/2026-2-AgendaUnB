@@ -18,7 +18,13 @@ export function eventTitle(title) {
 export function eventDescription({ description, title, location, campus }) {
   const text = description?.replace(/\*+/g, '').replace(/\s+/g, ' ').trim();
   if (text) {
-    return text.length > 157 ? `${(text.slice(0, 157).replace(/\s+\S*$/, '') || text.slice(0, 157))}…` : text;
+    if (text.length <= 157) return text;
+    const head = text.slice(0, 157);
+    const lastSpace = head.lastIndexOf(' ');
+    const truncated = lastSpace > 0 ? head.slice(0, lastSpace) : head;
+    return `${truncated}…`;
   }
-  return `Confira a data e os detalhes de ${title}${location || campus ? ` em ${location || campus}` : ''} na agenda da UnB.`;
+  const place = location || campus;
+  const suffix = place ? ` em ${place}` : '';
+  return `Confira a data e os detalhes de ${title}${suffix} na agenda da UnB.`;
 }

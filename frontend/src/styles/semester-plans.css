@@ -46,7 +46,9 @@ body.light .semester-panel {
   --semester-selector-hover: #dfecfb;
   --semester-selector-active: #d5e7fc;
 }
-.semester-panel [hidden] { display: none !important; }
+.semester-panel [hidden][hidden],
+.semester-panel #semester-step-dates[hidden] { display: none; }
+.semester-panel output:where(:not(.sr-only, .shared-update-alert)) { display: block; }
 .semester-panel :is(p, small) { overflow-wrap: anywhere; }
 .semester-panel :is(p, small, label) { line-height: 1.5; }
 .semester-panel :is(summary, button, input, select, textarea, a):focus-visible {
@@ -220,6 +222,7 @@ body:not(.light) .semester-step-btn:not(.is-active) .semester-step-number { back
   align-items: center;
   gap: 10px 14px;
 }
+.semester-filter-buttons { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
 .semester-summary {
   display: flex;
   flex-wrap: wrap;
@@ -674,11 +677,11 @@ body.light .pixel-cat-eye-glow { fill: #6ee6ff; }
   79% { transform: translateX(-150px); }
   90% { transform: translateX(-50px); }
 }
-.halftone-pet-trigger {
+.semester-panel button.halftone-pet-trigger {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 34px !important;
+  min-height: 34px;
   padding: 5px 12px;
   border: 1px solid var(--semester-line);
   border-radius: 999px;
@@ -771,12 +774,12 @@ body.light .pixel-cat-eye-glow { fill: #6ee6ff; }
   background: var(--semester-popup);
 }
 .semester-unit-filter .custom-select-search input { width: 100%; }
-.semester-unit-filter .custom-select-empty { margin: 0; padding: 10px 14px; color: var(--semester-muted); }
+.semester-unit-filter .custom-select-empty { display: block; margin: 0; padding: 10px 14px; color: var(--semester-muted); }
 @media (min-width: 901px) {
   .semester-unit-filter .custom-select-popup { min-width: 360px; }
 }
-.semester-catalog > [role="status"] { margin-block: 16px; color: var(--semester-muted); font-size: .875rem; }
-.semester-catalog > [role="status"]:empty { display: none; }
+.semester-catalog > output { margin-block: 16px; color: var(--semester-muted); font-size: .875rem; }
+.semester-catalog > output:empty { display: none; }
 .semester-catalog-unit { margin-top: 24px; }
 .semester-catalog-unit > h3 { font-size: .875rem; color: var(--semester-muted); font-weight: 600; margin-bottom: 8px; line-height: 1.5; overflow-wrap: anywhere; }
 .semester-catalog-subject { border-top: 1px solid var(--semester-line); }
@@ -794,7 +797,7 @@ body.light .pixel-cat-eye-glow { fill: #6ee6ff; }
 .semester-offer-option:has(input:disabled) { cursor: default; }
 .semester-offer-info { flex: 1; min-width: 0; display: grid; gap: 2px; font-size: .875rem; overflow-wrap: anywhere; }
 .semester-offer-info > span { color: var(--semester-muted); }
-.semester-offer-schedule { display: flex; align-items: center; gap: 6px; font-size: .875rem; font-variant-numeric: tabular-nums; }
+.semester-offer-schedule { display: flex; align-items: center; gap: 6px; font-size: .875rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; min-width: 0; }
 .semester-catalog-selection {
   border: 1px solid var(--semester-line-accent);
   border-radius: 14px;
@@ -875,7 +878,6 @@ body.light .pixel-cat-eye-glow { fill: #6ee6ff; }
   .semester-subject-count { max-width: 90px; }
 }
 .semester-catalog, .semester-catalog :is(h2, summary, input, select, button) { scroll-margin-top: 100px; }
-.semester-offer-schedule { overflow-wrap: anywhere; min-width: 0; }
 
 /* Guest notice */
 .semester-guest {
@@ -1045,6 +1047,10 @@ body.light .pixel-cat-eye-glow { fill: #6ee6ff; }
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
 }
 .shared-candidate-votes button.is-contested {
   border-color: var(--semester-error);
@@ -1071,12 +1077,19 @@ body.light .pixel-cat-eye-glow { fill: #6ee6ff; }
   align-items: center;
   gap: 8px 12px;
 }
+.shared-version-votes {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+}
 .shared-version-votes button.is-contested {
   border-color: var(--semester-error);
   color: var(--semester-error);
 }
-.shared-danger-action {
-  color: var(--semester-error) !important;
+.semester-panel .management-text-button.shared-danger-action,
+.semester-panel .manage-button.shared-danger-action {
+  color: var(--semester-error);
 }
 .shared-status-updated,
 .semester-status.updated {

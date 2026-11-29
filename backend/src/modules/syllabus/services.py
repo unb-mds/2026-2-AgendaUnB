@@ -61,7 +61,7 @@ async def validate_pdf_file(file: UploadFile) -> bytes:
     # 3. Leitura limitada antes da validação de tamanho de payload
     try:
         content = await file.read(MAX_FILE_SIZE_BYTES + 1)
-    except Exception as exc:
+    except Exception:
         raise HTTPException(
             status_code=400,
             detail="Não foi possível ler o arquivo enviado.",
@@ -93,7 +93,7 @@ async def validate_pdf_file(file: UploadFile) -> bytes:
             validate_pdf_structure, content, MAX_PDF_PAGES, UPLOAD_VALIDATION_TIMEOUT_SECONDS
         )
     except PdfValidationError as exc:
-        status_code = 422 if exc.code == "timeout" else 503 if exc.code == "unavailable" else 400
+        status_code = {"timeout": 422, "unavailable": 503}.get(exc.code, 400)
         raise HTTPException(status_code=status_code, detail=PDF_VALIDATION_MESSAGES[exc.code]) from None
 
     return content
@@ -164,7 +164,7 @@ def process_syllabus_upload(
         db.add(syllabus_record)
         db.commit()
         db.refresh(syllabus_record)
-    except Exception as exc:
+    except Exception:
         db.rollback()
         logger.error("Falha ao registrar preparação privada do plano")
         raise HTTPException(

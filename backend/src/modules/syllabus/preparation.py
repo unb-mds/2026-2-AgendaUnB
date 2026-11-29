@@ -165,6 +165,24 @@ def preview(plan):
             "textRevision": plan.text_revision}
 
 
+def _validate_authorization_state(plan, payload, config, digest: str) -> bool:
+    if digest != payload.text_hash:
+        raise HTTPException(409, "O texto aprovado não corresponde ao hash informado. Revise novamente.")
+    if contains_personal_data(checked_pages(payload.pages)):
+        raise HTTPException(422, "O texto contém dados pessoais detectáveis. Envie o plano novamente para aplicar a preparação atual.")
+    if not config.provider_terms_ready:
+        raise HTTPException(503, "A análise com Gemini ainda não está disponível. Use a organização manual.")
+    if plan.approved_hash == digest and not payload.reprocess:
+        return False
+    if plan.status == "processando" or (plan.authorized_at is not None and plan.status == "pendente"):
+        raise HTTPException(409, "Aguarde a execução atual antes de autorizar outro texto.")
+    if plan.authorized_at is not None and not payload.reprocess:
+        raise HTTPException(409, "Confirme explicitamente o reprocessamento deste plano.")
+    if plan.execucao_atual >= config.max_attempts or plan.cost_reserved_usd + config.attempt_reservation > config.max_file_cost_usd:
+        raise HTTPException(409, "O plano atingiu o limite acumulado de tentativas ou custo.")
+    return True
+
+
 def authorize(db, plan, payload, config):
     if not payload.authorize or payload.content_eligible is False:
         raise HTTPException(422, "Autorize o envio do texto preparado para a extração.")
@@ -173,20 +191,8 @@ def authorize(db, plan, payload, config):
     if any(page["pagina"] not in allowed for page in pages):
         raise HTTPException(422, "A referência de página não pertence ao texto preparado.")
     digest = text_hash(pages)
-    if digest != payload.text_hash:
-        raise HTTPException(409, "O texto aprovado não corresponde ao hash informado. Revise novamente.")
-    if contains_personal_data(pages):
-        raise HTTPException(422, "O texto contém dados pessoais detectáveis. Envie o plano novamente para aplicar a preparação atual.")
-    if not config.provider_terms_ready:
-        raise HTTPException(503, "A análise com Gemini ainda não está disponível. Use a organização manual.")
-    if plan.approved_hash == digest and not payload.reprocess:
+    if not _validate_authorization_state(plan, payload, config, digest):
         return plan
-    if plan.status == "processando" or (plan.authorized_at is not None and plan.status == "pendente"):
-        raise HTTPException(409, "Aguarde a execução atual antes de autorizar outro texto.")
-    if plan.authorized_at is not None and not payload.reprocess:
-        raise HTTPException(409, "Confirme explicitamente o reprocessamento deste plano.")
-    if plan.execucao_atual >= config.max_attempts or plan.cost_reserved_usd + config.attempt_reservation > config.max_file_cost_usd:
-        raise HTTPException(409, "O plano atingiu o limite acumulado de tentativas ou custo.")
     now = datetime.now(timezone.utc)
     db.execute(update(AssessmentCandidate).where(AssessmentCandidate.plano_id == plan.id,
         AssessmentCandidate.status == "pendente",

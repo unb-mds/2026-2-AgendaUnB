@@ -27,7 +27,7 @@ def saved_api(api):
         db.add(public)
         db.commit()
         event_id = public.id
-    yield client, sessions, authenticated, event_id
+    return client, sessions, authenticated, event_id
 
 
 def test_save_is_idempotent_and_preserves_public_data(saved_api):

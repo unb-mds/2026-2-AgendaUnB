@@ -137,3 +137,39 @@ test('buildIcsCalendar omite DESCRIPTION quando includeDescription=false e usa 1
   assert.match(ics, /DTEND;TZID=America\/Sao_Paulo:20261119T110000\r\n/);
   assert.doesNotMatch(ics, /DESCRIPTION:/);
 });
+
+test('escapeIcsText, formatadores, buildIcsEventUid e buildIcsCalendar validam entradas inválidas e locais', () => {
+  assert.equal(escapeIcsText(null), '');
+  assert.equal(escapeIcsText(undefined), '');
+  assert.throws(() => formatUtcTimestamp('invalido'), TypeError);
+  assert.throws(() => formatBrasiliaDateTime('invalido'), TypeError);
+  assert.throws(() => buildIcsEventUid({}), Error);
+  assert.throws(() => buildIcsCalendar([]), Error);
+  assert.throws(() => buildIcsCalendar([{ id: '1', titulo: '   ', data: '2026-11-20', horario: '14:00' }]), Error);
+  assert.throws(() => buildIcsCalendar([{ id: '1', titulo: 'Sem data', diaInteiro: true }]), Error);
+  assert.throws(() => buildIcsCalendar([{ id: '1', titulo: 'Sem hora', data: 'invalida', horario: '99:99' }]), TypeError);
+
+  const ics = buildIcsCalendar([
+    {
+      id: 'loc-1',
+      titulo: 'Palestra FCTE',
+      data: '2026-11-20',
+      horario: '14:00',
+      local: 'Auditório FCTE',
+      campus: 'FCTE',
+    },
+    {
+      id: 'loc-2',
+      titulo: 'Feira Darcy',
+      diaInteiro: true,
+      data: '2026-11-21',
+      dataFim: '2026-11-22',
+      endDate: '2026-11-20',
+      campus: 'Darcy Ribeiro',
+    },
+  ], { now: new Date('2026-11-18T12:00:00Z') });
+
+  assert.match(ics, /LOCATION:Auditório FCTE\r\n/);
+  assert.match(ics, /LOCATION:Darcy Ribeiro\r\n/);
+  assert.match(ics, /DTEND;VALUE=DATE:20261123\r\n/);
+});

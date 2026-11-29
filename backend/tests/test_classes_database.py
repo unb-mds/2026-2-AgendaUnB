@@ -67,11 +67,17 @@ def hidden(conn, sql, params=None):
         pass
 
 
+def _execute_in_savepoint(conn, sql, params):
+    stmt = text(sql)
+    with conn.begin_nested():
+        conn.execute(stmt, params)
+
+
 def denied(conn, sql, params=None):
+    bound = params or {}
     with conn.begin_nested():
         with pytest.raises(DBAPIError):
-            with conn.begin_nested():
-                conn.execute(text(sql), params or {})
+            _execute_in_savepoint(conn, sql, bound)
 
 
 def count(conn, sql, params=None):

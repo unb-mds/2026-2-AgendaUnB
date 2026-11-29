@@ -53,11 +53,17 @@ def as_backend(conn):
     conn.execute(text('reset role'))
 
 
+def _execute_in_savepoint(conn, sql, params):
+    stmt = text(sql)
+    with conn.begin_nested():
+        conn.execute(stmt, params)
+
+
 def denied(conn, sql, params=None):
+    bound = params or {}
     with conn.begin_nested():
         with pytest.raises(DBAPIError):
-            with conn.begin_nested():
-                conn.execute(text(sql), params or {})
+            _execute_in_savepoint(conn, sql, bound)
 
 
 def blocked(conn, sql, params=None):
@@ -178,9 +184,12 @@ def test_google_calendar_mapping_validates_event_id(database, google_event_id, v
     if valid:
         assert conn.execute(insert, params).scalar_one() == google_event_id
     else:
-        with pytest.raises(IntegrityError) as rejected:
+        def _insert_invalid():
             with conn.begin_nested():
                 conn.execute(insert, params)
+
+        with pytest.raises(IntegrityError) as rejected:
+            _insert_invalid()
         assert rejected.value.orig.diag.constraint_name == 'google_calendar_event_exports_google_event_id_check'
 
 

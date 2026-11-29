@@ -6,9 +6,7 @@ const LEGAL_DOCUMENT_KEYS = ['terms', 'privacy'];
 const REVOCABLE_CONSENTS = new Set(['google_agenda']);
 
 function getApiBaseUrl() {
-  const configured = typeof import.meta !== 'undefined' && import.meta.env
-    ? import.meta.env.VITE_API_URL
-    : '';
+  const configured = import.meta.env?.VITE_API_URL;
   return (configured || '/api/v1').replace(/\/$/, '');
 }
 
@@ -175,9 +173,10 @@ export async function flushPendingSignupLegal(email, { accountApi = defaultAccou
   const firstSignupKeys = LEGAL_DOCUMENT_KEYS.filter(
     docKey => docs[docKey]?.pending === true && docs[docKey]?.acceptedVersion === null,
   );
-  for (const docKey of firstSignupKeys) {
-    await accountApi.acceptLegalDocument(docKey, docs[docKey].currentVersion, signal);
-  }
+  await firstSignupKeys.reduce(
+    (chain, docKey) => chain.then(() => accountApi.acceptLegalDocument(docKey, docs[docKey].currentVersion, signal)),
+    Promise.resolve(),
+  );
   try {
     storage.removeItem(key);
   } catch {
@@ -228,9 +227,10 @@ export function createAccountApi({
 
     async acceptPendingLegalDocuments(docs, signal) {
       const keys = getPendingLegalDocumentKeys(docs);
-      for (const docKey of keys) {
-        await api.acceptLegalDocument(docKey, docs[docKey].currentVersion, signal);
-      }
+      await keys.reduce(
+        (chain, docKey) => chain.then(() => api.acceptLegalDocument(docKey, docs[docKey].currentVersion, signal)),
+        Promise.resolve(),
+      );
       return keys;
     },
 

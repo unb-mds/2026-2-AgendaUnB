@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
 
 const AuthContext = createContext({});
@@ -32,32 +32,32 @@ export const AuthProvider = ({ children }) => {
       setUser(session?.user ?? null);
       if (nextId) {
         // Supabase calls must run outside the Auth callback's internal lock.
-        setTimeout(() => { if (active && currentId === nextId) fetchProfile(nextId); }, 0);
+        setTimeout(() => { if (active && currentId === nextId) void fetchProfile(nextId); }, 0);
       } else { ++generation; setProfile(null); setLoading(false); }
       setInitialized(true);
     };
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => update(session));
-    const refresh = () => { if (active && currentId && !document.hidden) fetchProfile(currentId); };
+    const refresh = () => { if (active && currentId && !document.hidden) void fetchProfile(currentId); };
     const timer = setInterval(refresh, 30000);
     window.addEventListener('focus', refresh);
     return () => { active = false; subscription.unsubscribe(); clearInterval(timer); window.removeEventListener('focus', refresh); };
   }, []);
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
     await supabase.auth.signOut();
-  };
+  }, []);
+
+  const value = useMemo(() => ({
+    user,
+    profile,
+    loading,
+    isProfessor: profile?.papel === 'professor',
+    isAdmin: profile?.papel === 'admin',
+    signOut,
+  }), [user, profile, loading, signOut]);
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        profile,
-        loading,
-        isProfessor: profile?.papel === 'professor',
-        isAdmin: profile?.papel === 'admin',
-        signOut,
-      }}
-    >
+    <AuthContext.Provider value={value}>
       {initialized && children}
     </AuthContext.Provider>
   );

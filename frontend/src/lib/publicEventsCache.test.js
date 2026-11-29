@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addCivilDays,
   clearPublicCache,
   getCachedPublic,
   isCachedPublicFresh,
@@ -185,4 +186,82 @@ test('toUiEvent usa fuso America/Sao_Paulo e toApiEvent trata dia inteiro e inte
     horario: '14:00',
     horarioFim: '13:00',
   }));
+});
+
+test('addCivilDays lida com datas inválidas e viradas de mês e ano', () => {
+  assert.equal(addCivilDays('', 1), '');
+  assert.equal(addCivilDays(null, 1), '');
+  assert.equal(addCivilDays('data-invalida', 1), 'data-invalida');
+  assert.equal(addCivilDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(addCivilDays('2026-03-01', -1), '2026-02-28');
+});
+
+test('toUiEvent e toApiEvent tratam limites de datas, contagem de cliques e erros de validação', () => {
+  const clampedAllDay = toUiEvent({
+    id: 'clamped-1',
+    title: 'Evento de um dia',
+    starts_at: '2026-11-20T03:00:00Z',
+    start_date: '2026-11-20',
+    end_date: '2026-11-20',
+    all_day: true,
+    interessados_count: 4,
+  });
+  assert.equal(clampedAllDay.dataFim, '2026-11-20');
+  assert.equal(clampedAllDay.interessadosCount, 4);
+
+  const clampedTimed = toUiEvent({
+    id: 'clamped-2',
+    title: 'Evento com fim anterior ao início',
+    starts_at: '2026-11-20T15:00:00Z',
+    ends_at: '2026-11-19T15:00:00Z',
+    all_day: false,
+  });
+  assert.equal(clampedTimed.dataFim, '2026-11-20');
+  assert.equal(clampedTimed.interessadosCount, 0);
+
+  assert.throws(() => toApiEvent({ titulo: 'Sem data', data: '' }), Error);
+  assert.throws(() => toApiEvent({
+    titulo: 'Fim antes do início',
+    data: '2026-11-20',
+    dataFim: '2026-11-19',
+    diaInteiro: true,
+  }), Error);
+  assert.throws(() => toApiEvent({ titulo: 'Sem hora', data: '2026-11-20', horario: '' }), Error);
+  assert.throws(() => toApiEvent({ titulo: 'Hora dia inteiro', data: '2026-11-20', horario: 'Dia inteiro' }), Error);
+  assert.throws(() => toApiEvent({ titulo: 'Início inválido', data: '2026-99-99', horario: '14:00' }), TypeError);
+  assert.throws(() => toApiEvent({
+    titulo: 'Término inválido',
+    data: '2026-11-20',
+    horario: '14:00',
+    horarioFim: '99:99',
+  }), TypeError);
+
+  const multiDayTimed = toApiEvent({
+    titulo: 'Congresso',
+    data: '2026-11-20',
+    dataFim: '2026-11-21',
+    horario: '14:00',
+    linkExterno: ' https://unb.br ',
+  });
+  assert.equal(multiDayTimed.external_url, 'https://unb.br');
+  assert.equal(multiDayTimed.ends_at, '2026-11-21T17:00:00.000Z');
+});
+
+test('cache público ignora falhas de storage e lida com armazenamento ausente ou valores inválidos', () => {
+  const brokenStorage = {
+    getItem: () => { throw new Error('denied'); },
+    setItem: () => { throw new Error('quota'); },
+    removeItem: () => { throw new Error('denied'); },
+  };
+  const payload = [{ id: 'ev-3', title: 'Teste', starts_at: '2026-11-20T12:00:00Z' }];
+  assert.equal(setCachedPublic('nao-array', Date.now(), brokenStorage), 'nao-array');
+  assert.deepEqual(setCachedPublic(payload, Date.now(), brokenStorage), payload);
+  assert.equal(getCachedPublic(Date.now(), brokenStorage), null);
+  assert.equal(isCachedPublicFresh(Date.now(), brokenStorage), false);
+  clearPublicCache(brokenStorage);
+
+  setCachedPublic(payload, 1_700_000_000_000, null);
+  assert.deepEqual(getCachedPublic(1_700_000_000_000, null), payload);
+  clearPublicCache(null);
+  assert.equal(getCachedPublic(1_700_000_000_000, null), null);
 });

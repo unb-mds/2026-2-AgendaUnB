@@ -9,6 +9,7 @@ from src.modules.syllabus.extraction import ProviderExtractionData, TextPage
 from src.modules.syllabus.processing_config import ProcessingConfig, ProcessingError
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_TAG_SANITIZE_RE = re.compile(r"[^a-z0-9_]")
 
 SYSTEM_INSTRUCTION = """Você é um extrator preciso de avaliações acadêmicas (provas e trabalhos) a partir de planos de ensino, tabelas, listas ou comunicados de calendário em qualquer estilo textual.
 
@@ -62,25 +63,29 @@ def generation_schema():
     return simplify(ProviderExtractionData.model_json_schema())
 
 
+def _detail_reason_tag(err: dict) -> str:
+    for detail in err.get("details") or []:
+        if isinstance(detail, dict) and isinstance(detail.get("reason"), str):
+            tag = _TAG_SANITIZE_RE.sub("_", detail["reason"].lower()).strip("_")
+            if tag:
+                return tag
+    return ""
+
+
 def _error_reason(response: httpx.Response) -> str:
     base = f"http_{response.status_code}"
     try:
-        raw = response.read()[:4096]
-        payload = json.loads(raw)
+        payload = json.loads(response.read()[:4096])
     except Exception:
         return base
     if isinstance(payload, list) and payload:
         payload = payload[0]
-    if not isinstance(payload, dict):
-        return base
-    err = payload.get("error")
+    err = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(err, dict):
         return base
-    for detail in err.get("details") or []:
-        if isinstance(detail, dict) and isinstance(detail.get("reason"), str):
-            tag = re.sub(r"[^a-z0-9_]", "_", detail["reason"].lower()).strip("_")
-            if tag:
-                return f"{base}_{tag}"[:40]
+    tag = _detail_reason_tag(err)
+    if tag:
+        return f"{base}_{tag}"[:40]
     msg = str(err.get("message") or "").lower()
     for needle, label in (
         ("api key", "api_key"),
@@ -95,10 +100,33 @@ def _error_reason(response: httpx.Response) -> str:
         if needle in msg:
             return f"{base}_{label}"[:40]
     if isinstance(err.get("status"), str):
-        tag = re.sub(r"[^a-z0-9_]", "_", err["status"].lower()).strip("_")
-        if tag:
-            return f"{base}_{tag}"[:40]
+        status_tag = _TAG_SANITIZE_RE.sub("_", err["status"].lower()).strip("_")
+        if status_tag:
+            return f"{base}_{status_tag}"[:40]
     return base
+
+
+def _extract_candidate_text(body: dict) -> str:
+    candidates = body.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        block_reason = (body.get("promptFeedback") or {}).get("blockReason")
+        if block_reason:
+            tag = _TAG_SANITIZE_RE.sub("_", str(block_reason).lower())[:24]
+            raise ProcessingError("falha_ia", reason=f"blocked_{tag}")
+        raise ProcessingError("falha_ia", reason="empty_parts")
+    first = candidates[0] if isinstance(candidates[0], dict) else {}
+    parts = [
+        part["text"]
+        for part in (first.get("content") or {}).get("parts", [])
+        if isinstance(part, dict) and isinstance(part.get("text"), str)
+    ]
+    if not parts:
+        finish_reason = first.get("finishReason")
+        if finish_reason:
+            tag = _TAG_SANITIZE_RE.sub("_", str(finish_reason).lower())[:24]
+            raise ProcessingError("falha_ia", reason=f"finish_{tag}")
+        raise ProcessingError("falha_ia", reason="empty_parts")
+    return _CONTROL_CHARS_RE.sub("", "".join(parts))
 
 
 class GeminiProvider:
@@ -108,9 +136,7 @@ class GeminiProvider:
         self.provider_name = "google"
         self.model_name = config.model
 
-    def extract(self, pages: list[TextPage]) -> str:
-        if not self.config.api_key or not self.config.provider_terms_ready:
-            raise ProcessingError("falha_ia", reason="missing_key_or_terms")
+    def _build_encoded_payload(self, pages: list[TextPage]) -> bytes:
         payload = {
             "systemInstruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
             "contents": [
@@ -129,6 +155,12 @@ class GeminiProvider:
         encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         if len(encoded) > self.config.max_text_bytes + 16000:
             raise ProcessingError("limite_paginas", reason="payload_too_large")
+        return encoded
+
+    def extract(self, pages: list[TextPage]) -> str:
+        if not self.config.api_key or not self.config.provider_terms_ready:
+            raise ProcessingError("falha_ia", reason="missing_key_or_terms")
+        encoded = self._build_encoded_payload(pages)
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.config.model}:generateContent"
         started = time.monotonic()
         try:
@@ -154,27 +186,7 @@ class GeminiProvider:
                 raw = response.content
                 if len(raw) > 256000:
                     raise ProcessingError("falha_ia", reason="response_too_large")
-            body = json.loads(raw)
-            candidates = body.get("candidates")
-            if not isinstance(candidates, list) or not candidates:
-                block_reason = (body.get("promptFeedback") or {}).get("blockReason")
-                if block_reason:
-                    tag = re.sub(r"[^a-z0-9_]", "_", str(block_reason).lower())[:24]
-                    raise ProcessingError("falha_ia", reason=f"blocked_{tag}")
-                raise ProcessingError("falha_ia", reason="empty_parts")
-            first = candidates[0] if isinstance(candidates[0], dict) else {}
-            parts = [
-                part["text"]
-                for part in (first.get("content") or {}).get("parts", [])
-                if isinstance(part, dict) and isinstance(part.get("text"), str)
-            ]
-            if not parts:
-                finish_reason = first.get("finishReason")
-                if finish_reason:
-                    tag = re.sub(r"[^a-z0-9_]", "_", str(finish_reason).lower())[:24]
-                    raise ProcessingError("falha_ia", reason=f"finish_{tag}")
-                raise ProcessingError("falha_ia", reason="empty_parts")
-            return _CONTROL_CHARS_RE.sub("", "".join(parts))
+            return _extract_candidate_text(json.loads(raw))
         except ProcessingError:
             raise
         except httpx.TimeoutException:

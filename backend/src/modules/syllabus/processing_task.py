@@ -14,6 +14,10 @@ from src.modules.syllabus.extraction import ExtractionData, ExtractionResult, Te
 from src.modules.syllabus.processing_config import ERROR_MESSAGES, ProcessingConfig, ProcessingError
 
 
+_REASON_PATTERN = r"[a-z0-9_]{1,40}"
+_REASON_RE = re.compile(_REASON_PATTERN)
+
+
 @dataclass
 class DocumentResult:
     page_count: int | None
@@ -72,14 +76,18 @@ def _child(send, path, storage, provider, config):
         provider.set_deadline(time.monotonic() + config.attempt_timeout_seconds - 1)
     try:
         result = process_document(path, storage, provider, config)
-        output = dict(page_count=result.page_count,
-                      extraction={"candidatos": [candidate.model_dump(mode="json")
-                                                  for candidate in result.extraction.candidates]},
-                      unsupported_dates=result.extraction.unsupported_dates,
-                      provider_name=result.provider_name, model_name=result.model_name,
-                      fallback_used=result.fallback_used, primary_error_reason=result.primary_error_reason)
+        output = {
+            "page_count": result.page_count,
+            "extraction": {"candidatos": [candidate.model_dump(mode="json")
+                                          for candidate in result.extraction.candidates]},
+            "unsupported_dates": result.extraction.unsupported_dates,
+            "provider_name": result.provider_name,
+            "model_name": result.model_name,
+            "fallback_used": result.fallback_used,
+            "primary_error_reason": result.primary_error_reason,
+        }
     except ProcessingError as error:
-        reason = error.reason if re.fullmatch(r"[a-z0-9_]{1,40}", error.reason or "") else ""
+        reason = error.reason if _REASON_RE.fullmatch(error.reason or "") else ""
         output = {"error": error.code, "retryable": error.retryable, "rate_limited": error.rate_limited, "reason": reason}
     except Exception:
         output = {"error": "erro_interno", "retryable": True}
@@ -98,14 +106,16 @@ def run_in_worker(path, storage, provider, config: ProcessingConfig) -> Document
             if hasattr(provider, "set_deadline"):
                 provider.set_deadline(time.monotonic() + config.attempt_timeout_seconds - 1)
             result = process_document(path, storage, provider, config)
-            payload = dict(
-                page_count=result.page_count,
-                extraction={"candidatos": [candidate.model_dump(mode="json")
+            payload = {
+                "page_count": result.page_count,
+                "extraction": {"candidatos": [candidate.model_dump(mode="json")
                                             for candidate in result.extraction.candidates]},
-                unsupported_dates=result.extraction.unsupported_dates,
-                provider_name=result.provider_name, model_name=result.model_name,
-                fallback_used=result.fallback_used, primary_error_reason=result.primary_error_reason,
-            )
+                "unsupported_dates": result.extraction.unsupported_dates,
+                "provider_name": result.provider_name,
+                "model_name": result.model_name,
+                "fallback_used": result.fallback_used,
+                "primary_error_reason": result.primary_error_reason,
+            }
             validated = TaskOutput.model_validate(payload)
             outcome.put(("ok", DocumentResult(
                 validated.page_count,
@@ -114,7 +124,7 @@ def run_in_worker(path, storage, provider, config: ProcessingConfig) -> Document
                 validated.primary_error_reason,
             )))
         except ProcessingError as error:
-            reason = error.reason if re.fullmatch(r"[a-z0-9_]{1,40}", error.reason or "") else ""
+            reason = error.reason if _REASON_RE.fullmatch(error.reason or "") else ""
             outcome.put(("err", ProcessingError(
                 error.code, retryable=error.retryable, rate_limited=error.rate_limited, reason=reason,
             )))
@@ -132,6 +142,36 @@ def run_in_worker(path, storage, provider, config: ProcessingConfig) -> Document
     return value
 
 
+def _raise_worker_error(output: dict) -> None:
+    code = output.get("error")
+    rate_limited = output.get("rate_limited", False)
+    reason = output.get("reason", "")
+    invalid_reason = bool(reason and not _REASON_RE.fullmatch(reason))
+    if (
+        code not in ERROR_MESSAGES
+        or type(output.get("retryable")) is not bool
+        or type(rate_limited) is not bool
+        or not isinstance(reason, str)
+        or invalid_reason
+    ):
+        raise ProcessingError("erro_interno", retryable=True)
+    raise ProcessingError(code, retryable=output["retryable"], rate_limited=rate_limited, reason=reason)
+
+
+def _cleanup_worker_process(process) -> None:
+    if process.pid is None:
+        return
+    process.join(timeout=0.2)
+    if process.is_alive():
+        process.terminate()
+        process.join(timeout=1)
+    if process.is_alive():
+        process.kill()
+        process.join(timeout=1)
+    if not process.is_alive():
+        process.close()
+
+
 def run_isolated(path, storage, provider, config: ProcessingConfig) -> DocumentResult:
     context = multiprocessing.get_context("spawn")
     receive, send = context.Pipe(duplex=False)
@@ -145,14 +185,7 @@ def run_isolated(path, storage, provider, config: ProcessingConfig) -> DocumentR
         if not isinstance(output, dict):
             raise ProcessingError("erro_interno", retryable=True)
         if "error" in output:
-            code = output.get("error")
-            rate_limited = output.get("rate_limited", False)
-            reason = output.get("reason", "")
-            if (code not in ERROR_MESSAGES or type(output.get("retryable")) is not bool
-                    or type(rate_limited) is not bool or not isinstance(reason, str)
-                    or (reason and not re.fullmatch(r"[a-z0-9_]{1,40}", reason))):
-                raise ProcessingError("erro_interno", retryable=True)
-            raise ProcessingError(code, retryable=output["retryable"], rate_limited=rate_limited, reason=reason)
+            _raise_worker_error(output)
         validated = TaskOutput.model_validate(output)
         return DocumentResult(validated.page_count,
                               ExtractionResult(validated.extraction.candidatos, validated.unsupported_dates),
@@ -165,13 +198,4 @@ def run_isolated(path, storage, provider, config: ProcessingConfig) -> DocumentR
     finally:
         receive.close()
         send.close()
-        if process.pid is not None:
-            process.join(timeout=0.2)
-            if process.is_alive():
-                process.terminate()
-                process.join(timeout=1)
-            if process.is_alive():
-                process.kill()
-                process.join(timeout=1)
-            if not process.is_alive():
-                process.close()
+        _cleanup_worker_process(process)

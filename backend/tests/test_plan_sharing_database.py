@@ -60,20 +60,26 @@ def as_backend(conn):
     conn.execute(text('reset role'))
 
 
+def _execute_in_savepoint(conn, sql, params):
+    stmt = text(sql)
+    with conn.begin_nested():
+        conn.execute(stmt, params)
+
+
 def refused(conn, sqlstate, sql, params=None):
     """A chamada falha com o código que a API traduz para o status HTTP."""
+    bound = params or {}
     with conn.begin_nested():
         with pytest.raises(DBAPIError) as error:
-            with conn.begin_nested():
-                conn.execute(text(sql), params or {})
+            _execute_in_savepoint(conn, sql, bound)
     assert error.value.orig.sqlstate == sqlstate, str(error.value.orig)
 
 
 def denied(conn, sql, params=None):
+    bound = params or {}
     with conn.begin_nested():
         with pytest.raises(DBAPIError):
-            with conn.begin_nested():
-                conn.execute(text(sql), params or {})
+            _execute_in_savepoint(conn, sql, bound)
 
 
 def hidden(conn, sql, params=None):
@@ -228,8 +234,9 @@ def test_only_the_author_shares_and_only_followers_read(database):
     hidden(conn, visible, {'v': version_id})
 
     as_backend(conn)
-    assert candidates and scalar(conn, 'select public.ator_pode_ler_versao(:a, :v)',
-                                 {'a': users['carla'], 'v': version_id}) is False
+    assert candidates
+    assert scalar(conn, 'select public.ator_pode_ler_versao(:a, :v)',
+                  {'a': users['carla'], 'v': version_id}) is False
 
 
 def test_sharing_requires_a_class_and_a_finished_plan(database):
@@ -273,7 +280,8 @@ def test_withdrawal_blocks_new_access_and_keeps_imported_copies(database):
         refused(conn, '42501', 'select public.retirar_compartilhamento(:a, :v)', {'a': other, 'v': version_id})
     withdrawn = row(conn, 'select (r).visibilidade, (r).retirada_por from public.retirar_compartilhamento(:a, :v) r',
                     {'a': users['admin'], 'v': version_id})
-    assert withdrawn['visibilidade'] == 'privada' and str(withdrawn['retirada_por']) == users['admin']
+    assert withdrawn['visibilidade'] == 'privada'
+    assert str(withdrawn['retirada_por']) == users['admin']
     conn.execute(text('select public.retirar_compartilhamento(:a, :v)'), {'a': users['ana'], 'v': version_id})   # repetir é seguro
 
     # novos acessos, votos e importações são bloqueados
@@ -369,9 +377,11 @@ def test_institutional_provenance_needs_admin_evidence_and_is_inherited_by_staff
     conn.execute(text(validate), {'a': users['admin'], 'v': version_id, 'u': url})
 
     by_professor = revise(conn, users['professor'], version_id)
-    assert by_professor['procedencia_institucional'] and by_professor['fonte_institucional_url'] == url
+    assert by_professor['procedencia_institucional']
+    assert by_professor['fonte_institucional_url'] == url
     by_student = revise(conn, users['ana'], version_id)      # a autora revisa o próprio plano
-    assert by_student['procedencia_institucional'] is False and by_student['fonte_institucional_url'] is None
+    assert by_student['procedencia_institucional'] is False
+    assert by_student['fonte_institucional_url'] is None
     assert (by_professor['numero'], by_student['numero']) == (2, 3)
 
 

@@ -37,6 +37,36 @@ def filters(user: CurrentUser = Depends(get_current_user), db: Session = Depends
     return {"units": published.units, "periods": published.periods, **metadata(db, published)}
 
 
+def _folded_column(column):
+    source = 'áàâãäéèêëíìîïóòôõöúùûüçÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇ'
+    target = 'aaaaaeeeeiiiiooooouuuucAAAAAEEEEIIIIOOOOOUUUUC'
+    return func.lower(func.translate(column, source, target))
+
+
+def _apply_search_filter(query, q: str | None):
+    if not (q and q.strip()):
+        return query, []
+    needle = ''.join(c for c in unicodedata.normalize('NFD', q.strip()) if not unicodedata.combining(c)).lower()
+    columns = [_folded_column(column) for column in (Subject.name, Subject.code, ClassOffering.teacher, ClassOffering.class_number)]
+    terms = re.findall(r'[a-z0-9]+', needle)
+    meaningful = [term for term in terms if term not in {'de', 'da', 'do', 'das', 'dos', 'e', 'a', 'o', 'em'}]
+    for term in dict.fromkeys(meaningful or terms):
+        # Radical leve: preserva códigos e números, mas aproxima singular/plural.
+        stem = term[:-1] if len(term) > 4 and term.isalpha() and term.endswith('s') else term
+        query = query.where(or_(*(column.contains(stem, autoescape=True) for column in columns)))
+    if not terms:
+        query = query.where(or_(*(column.contains(needle, autoescape=True) for column in columns)))
+    lead_term = (meaningful or terms)[0] if terms else needle
+    relevance = [case(
+        (columns[1] == needle, 0),
+        (columns[0] == needle, 1),
+        (columns[0].contains(needle, autoescape=True), 2),
+        (columns[0].contains(lead_term, autoescape=True), 3),
+        else_=4,
+    )]
+    return query, relevance
+
+
 @router.get("/class-offerings", response_model=OfferingList)
 def offerings(year: int | None = Query(None, ge=2000, le=2100),
               semester: int | None = Query(None, ge=1, le=2),
@@ -56,28 +86,7 @@ def offerings(year: int | None = Query(None, ge=2000, le=2100),
         query = query.where(Subject.unit.in_(unit_ids))
     if subject_code:
         query = query.where(Subject.code == subject_code.upper())
-    relevance = []
-    if q and q.strip():
-        needle = ''.join(c for c in unicodedata.normalize('NFD', q.strip()) if not unicodedata.combining(c)).lower()
-        def folded(column):
-            source = 'áàâãäéèêëíìîïóòôõöúùûüçÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇ'
-            target = 'aaaaaeeeeiiiiooooouuuucAAAAAEEEEIIIIOOOOOUUUUC'
-            return func.lower(func.translate(column, source, target))
-        columns = [folded(column) for column in (Subject.name, Subject.code, ClassOffering.teacher, ClassOffering.class_number)]
-        terms = re.findall(r'[a-z0-9]+', needle)
-        meaningful = [term for term in terms if term not in {'de', 'da', 'do', 'das', 'dos', 'e', 'a', 'o', 'em'}]
-        for term in dict.fromkeys(meaningful or terms):
-            # Radical leve: preserva códigos e números, mas aproxima singular/plural.
-            stem = term[:-1] if len(term) > 4 and term.isalpha() and term.endswith('s') else term
-            query = query.where(or_(*(column.contains(stem, autoescape=True) for column in columns)))
-        if not terms:
-            query = query.where(or_(*(column.contains(needle, autoescape=True) for column in columns)))
-        relevance = [case(
-            (columns[1] == needle, 0),
-            (columns[0] == needle, 1),
-            (columns[0].contains(needle, autoescape=True), 2),
-            (columns[0].contains((meaningful or terms)[0] if terms else needle, autoescape=True), 3),
-            else_=4)]
+    query, relevance = _apply_search_filter(query, q)
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = db.scalars(query.options(joinedload(ClassOffering.subject)).order_by(
         *relevance, Subject.code, Subject.unit, ClassOffering.year.desc(), ClassOffering.semester.desc(), ClassOffering.class_number,
@@ -115,7 +124,7 @@ def unfollow(offering_id: UUID, user: CurrentUser = Depends(get_current_user), d
     db.commit()
     return Response(status_code=204)
 
-@router.get("/class-offerings/{offering_id}", response_model=OfferingRead)
+@router.get("/class-offerings/{offering_id}", response_model=OfferingRead, responses={404: {"description": "Oferta não encontrada"}})
 def offering(offering_id: UUID, user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     row = db.get(ClassOffering, offering_id)
     if row is None:
@@ -144,27 +153,63 @@ def _candidate_changed(candidate: SyllabusCandidate, origin_candidate: SyllabusC
     return (candidate.title or "").strip() != (event.title or "").strip()
 
 
-@router.get("/class-offerings/{offering_id}/shared-plans", response_model=SharedPlanList)
-def shared_plans(offering_id: UUID, limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0),
-                 user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    if db.get(ClassFollow, (user.id, offering_id)) is None:
-        raise HTTPException(403, "Siga a turma para consultar os planos compartilhados.")
-    versions = db.scalars(
-        select(SyllabusVersion)
-        .join(Syllabus, Syllabus.id == SyllabusVersion.syllabus_id)
-        .where(Syllabus.offering_id == offering_id, SyllabusVersion.visibility == "compartilhada")
-    ).all()
-    total = len(versions)
-    if not versions:
-        return {
-            "membership_type": "autodeclarado",
-            "shared_content_notice": SHARED_CONTENT_NOTICE,
-            "items": [],
-            "total": 0,
-            "limit": limit,
-            "offset": offset,
-        }
+def _candidate_import_flags(candidate, version_id, events_by_candidate, events_by_order):
+    if candidate.id in events_by_candidate:
+        return True, False
+    if candidate.order is not None and candidate.order in events_by_order:
+        matched_event, origin_cand = events_by_order[candidate.order]
+        if matched_event.origin_version_id == version_id:
+            return True, False
+        changed = _candidate_changed(candidate, origin_cand, matched_event)
+        return not changed, changed
+    return False, False
 
+
+def _serialize_version_candidates(v_candidates, version_id, votes_by_candidate, syllabus_events, origin_candidates_by_id, user_id):
+    events_by_candidate = {ev.origin_candidate_id: ev for ev in syllabus_events if ev.origin_candidate_id is not None}
+    events_by_order: dict[int, tuple[PersonalEvent, SyllabusCandidate]] = {}
+    for ev in syllabus_events:
+        orig_c = origin_candidates_by_id.get(ev.origin_candidate_id) if ev.origin_candidate_id else None
+        if orig_c is not None and orig_c.order is not None:
+            events_by_order[orig_c.order] = (ev, orig_c)
+
+    candidate_reads = []
+    any_modified = False
+    present_orders = set()
+    for c in v_candidates:
+        if c.order is not None:
+            present_orders.add(c.order)
+        c_votes = votes_by_candidate.get(c.id, [])
+        c_confirm = sum(1 for vote in c_votes if vote.value == "confirma")
+        c_contest = sum(1 for vote in c_votes if vote.value == "contesta")
+        c_my_vote = next((vote.value for vote in c_votes if vote.user_id == user_id), None)
+        imported, modified_since_import = _candidate_import_flags(c, version_id, events_by_candidate, events_by_order)
+        if modified_since_import:
+            any_modified = True
+        candidate_reads.append({
+            "id": c.id,
+            "title": c.title,
+            "type": c.kind,
+            "starts_at": c.starts_at,
+            "suggested_date": c.data_sugerida,
+            "suggested_time": c.hora_sugerida,
+            "ambiguous": c.ambiguous,
+            "ambiguous_fields": list(c.campos_ambiguos or []),
+            "source_page": c.source_page,
+            "source_excerpt": c.source_excerpt,
+            "order": c.order,
+            "imported": imported,
+            "modified_since_import": modified_since_import,
+            "confirm_count": c_confirm,
+            "contest_count": c_contest,
+            "divergent": c_contest > 0,
+            "my_vote": c_my_vote,
+        })
+    any_removed = any(order not in present_orders for order in events_by_order)
+    return candidate_reads, any_modified, any_removed
+
+
+def _load_shared_plan_lookups(db: Session, versions: list[SyllabusVersion], user_id: UUID):
     version_ids = [v.id for v in versions]
     syllabus_ids = list({v.syllabus_id for v in versions})
     author_ids = list({v.author_id for v in versions})
@@ -173,10 +218,13 @@ def shared_plans(offering_id: UUID, limit: int = Query(20, ge=1, le=100), offset
     profiles = db.scalars(select(Profile).where(Profile.id.in_(author_ids))).all()
     author_names = {p.id: p.nome_completo for p in profiles}
 
-    ref_version_ids = list({*version_ids, *source_ids})
+    ref_version_ids = [*version_ids, *source_ids]
+    ref_version_id_set = set(ref_version_ids)
+    # Preserva exatamente o conjunto único, evitando duplicatas antes de append posterior.
+    ref_version_ids = list(ref_version_id_set)
     user_events = db.scalars(
         select(PersonalEvent).where(
-            PersonalEvent.user_id == user.id,
+            PersonalEvent.user_id == user_id,
             PersonalEvent.origin_syllabus_id.in_(syllabus_ids),
         )
     ).all()
@@ -221,79 +269,56 @@ def shared_plans(offering_id: UUID, limit: int = Query(20, ge=1, le=100), offset
         if ev.origin_syllabus_id is not None:
             events_by_syllabus.setdefault(ev.origin_syllabus_id, []).append(ev)
 
+    return author_names, version_numbers, origin_candidates_by_id, candidates_by_version, votes_by_candidate, events_by_syllabus
+
+
+@router.get("/class-offerings/{offering_id}/shared-plans", response_model=SharedPlanList, responses={403: {"description": "Siga a turma para consultar planos compartilhados"}})
+def shared_plans(offering_id: UUID, limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0),
+                 user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    if db.get(ClassFollow, (user.id, offering_id)) is None:
+        raise HTTPException(403, "Siga a turma para consultar os planos compartilhados.")
+    versions = db.scalars(
+        select(SyllabusVersion)
+        .join(Syllabus, Syllabus.id == SyllabusVersion.syllabus_id)
+        .where(Syllabus.offering_id == offering_id, SyllabusVersion.visibility == "compartilhada")
+    ).all()
+    total = len(versions)
+    if not versions:
+        return {
+            "membership_type": "autodeclarado",
+            "shared_content_notice": SHARED_CONTENT_NOTICE,
+            "items": [],
+            "total": 0,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    (
+        author_names, version_numbers, origin_candidates_by_id,
+        candidates_by_version, votes_by_candidate, events_by_syllabus,
+    ) = _load_shared_plan_lookups(db, versions, user.id)
+
     built = []
     for version in versions:
         v_candidates = candidates_by_version.get(version.id, [])
-        v_candidate_ids = [c.id for c in v_candidates]
-        confirm_count, contest_count, my_vote = summarize_version_votes(v_candidate_ids, votes_by_candidate, user.id)
-
+        confirm_count, contest_count, my_vote = summarize_version_votes(
+            [c.id for c in v_candidates], votes_by_candidate, user.id
+        )
         syllabus_events = events_by_syllabus.get(version.syllabus_id, [])
-        events_by_candidate = {ev.origin_candidate_id: ev for ev in syllabus_events if ev.origin_candidate_id is not None}
-        events_by_order: dict[int, tuple[PersonalEvent, SyllabusCandidate]] = {}
-        for ev in syllabus_events:
-            orig_c = origin_candidates_by_id.get(ev.origin_candidate_id) if ev.origin_candidate_id else None
-            if orig_c is not None and orig_c.order is not None:
-                events_by_order[orig_c.order] = (ev, orig_c)
-
-        candidate_reads = []
-        any_modified = False
-        present_orders = set()
-        for c in v_candidates:
-            if c.order is not None:
-                present_orders.add(c.order)
-            c_votes = votes_by_candidate.get(c.id, [])
-            c_confirm = sum(1 for vote in c_votes if vote.value == "confirma")
-            c_contest = sum(1 for vote in c_votes if vote.value == "contesta")
-            c_my_vote = next((vote.value for vote in c_votes if vote.user_id == user.id), None)
-
-            imported = False
-            modified_since_import = False
-            if c.id in events_by_candidate:
-                imported = True
-            elif c.order is not None and c.order in events_by_order:
-                matched_event, origin_cand = events_by_order[c.order]
-                if matched_event.origin_version_id == version.id:
-                    imported = True
-                else:
-                    changed = _candidate_changed(c, origin_cand, matched_event)
-                    modified_since_import = changed
-                    imported = not changed
-                    if changed:
-                        any_modified = True
-
-            candidate_reads.append({
-                "id": c.id,
-                "title": c.title,
-                "type": c.kind,
-                "starts_at": c.starts_at,
-                "suggested_date": c.data_sugerida,
-                "suggested_time": c.hora_sugerida,
-                "ambiguous": c.ambiguous,
-                "ambiguous_fields": list(c.campos_ambiguos or []),
-                "source_page": c.source_page,
-                "source_excerpt": c.source_excerpt,
-                "order": c.order,
-                "imported": imported,
-                "modified_since_import": modified_since_import,
-                "confirm_count": c_confirm,
-                "contest_count": c_contest,
-                "divergent": c_contest > 0,
-                "my_vote": c_my_vote,
-            })
-
+        candidate_reads, any_modified, any_removed = _serialize_version_candidates(
+            v_candidates, version.id, votes_by_candidate, syllabus_events, origin_candidates_by_id, user.id
+        )
         imported_versions = {ev.origin_version_id for ev in syllabus_events if ev.origin_version_id is not None}
         imported_from_version_number = (
             max((version_numbers.get(vid, 0) for vid in imported_versions), default=0)
             if imported_versions else None
         )
-        any_removed = any(order not in present_orders for order in events_by_order)
         has_imported_update = bool(
             imported_versions
             and version.id not in imported_versions
             and version.number > (imported_from_version_number or 0)
             and (any_modified or any_removed)
         )
-
         updated_at = version.shared_at or version.created_at
         built.append({
             "id": version.id,

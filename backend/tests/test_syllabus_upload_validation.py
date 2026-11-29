@@ -23,8 +23,9 @@ def test_parser_deadline_terminates_child():
     reached = multiprocessing.get_context("spawn").Event()
     before = {child.pid for child in multiprocessing.active_children()}
     started = time.monotonic()
+    stalled = StalledInspector(reached)
     with pytest.raises(PdfValidationError) as caught:
-        validate_pdf_structure(b"%PDF-synthetic", 10, 3, _inspector=StalledInspector(reached))
+        validate_pdf_structure(b"%PDF-synthetic", 10, 3, _inspector=stalled)
     assert reached.is_set(), "O parser precisa ter iniciado antes do timeout"
     assert caught.value.code == "timeout"
     assert time.monotonic() - started < 6

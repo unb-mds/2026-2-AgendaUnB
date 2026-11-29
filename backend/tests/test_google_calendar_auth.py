@@ -133,7 +133,8 @@ def test_password_session_can_connect_and_disconnect(api, actor, monkeypatch, ca
         connection = db.get(GoogleCalendarConnection, actor.id)
         assert connection.encrypted_access_token is None
         assert connection.encrypted_refresh_token is None
-    assert "provider-refresh" not in caplog.text and "provider-access" not in caplog.text
+    assert "provider-refresh" not in caplog.text
+    assert "provider-access" not in caplog.text
 
 
 def _personal(db, user_id):
@@ -182,7 +183,8 @@ def test_export_only_sends_selected_owned_events_and_reuses_calendar(api, actor,
         result = api[0].post(f"{ROOT}/exports", json={"events": [personal, saved]})
         assert result.status_code == 200
         assert [item["status"] for item in result.json()] == [expected, expected]
-    assert len(destinations) == 1 and len(created) == 2
+    assert len(destinations) == 1
+    assert len(created) == 2
 
 
 def test_expired_grant_can_be_replaced_by_new_authorization(api, actor, monkeypatch):

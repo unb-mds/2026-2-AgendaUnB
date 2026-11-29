@@ -81,9 +81,17 @@ export function updateCandidateReviewItem(item, patch, classSchedule) {
   return updated;
 }
 
+function nextReviewDecision(item, selected) {
+  if (selected) return 'selected';
+  return item.decision === 'selected' ? 'pending' : item.decision;
+}
+
 export function selectReviewItems(items, selected) {
-  return items.map(item => item.editable === false || (selected && item.decision === 'discarded')
-    ? item : { ...item, decision: selected ? 'selected' : item.decision === 'selected' ? 'pending' : item.decision });
+  return items.map(item => (
+    item.editable === false || (selected && item.decision === 'discarded')
+      ? item
+      : { ...item, decision: nextReviewDecision(item, selected) }
+  ));
 }
 
 function nextCivilDay(isoDate) {

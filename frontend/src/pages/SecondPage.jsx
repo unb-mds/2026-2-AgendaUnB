@@ -66,7 +66,18 @@ const CustomDatePicker = ({ value, onChange, placeholder, dropUp = false, classN
   const daysInMonth = new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 0).getDate();
   const startDay = new Date(viewDate.getFullYear(), viewDate.getMonth(), 1).getDay();
 
-  const days = Array(startDay).fill(null).concat(Array.from({ length: daysInMonth }, (_, i) => i + 1));
+  const emptyDays = Array.from({ length: startDay }, (_, idx) => ({
+    key: `empty-${viewDate.getFullYear()}-${viewDate.getMonth()}-${idx}`,
+    day: null,
+  }));
+  const monthDays = Array.from({ length: daysInMonth }, (_, idx) => {
+    const dayNumber = idx + 1;
+    return {
+      key: `day-${viewDate.getFullYear()}-${viewDate.getMonth()}-${dayNumber}`,
+      day: dayNumber,
+    };
+  });
+  const days = emptyDays.concat(monthDays);
   const weekDays = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
   const handleSelectDate = (d) => {
@@ -92,21 +103,21 @@ const CustomDatePicker = ({ value, onChange, placeholder, dropUp = false, classN
         containerRef.current?.querySelector('.custom-input, .filter-pill')?.focus();
       }
     }} className="custom-date-picker" style={{ position: 'relative', width: wrapperWidth, zIndex: isOpen ? 1000 : 1 }}>
-      <div
+      <button
+        type="button"
         className={`${className || 'custom-input'}${value ? ' has-selection' : ''}`}
-        role="button" tabIndex={0} aria-expanded={isOpen} aria-label={ariaLabel || placeholder}
-        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setIsOpen(v => !v); } }}
+        aria-expanded={isOpen} aria-label={ariaLabel || placeholder}
         onClick={() => setIsOpen(!isOpen)}
         style={{
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
-          cursor: 'pointer', userSelect: 'none'
+          width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
+          cursor: 'pointer', userSelect: 'none', textAlign: 'left'
         }}
       >
         <span style={{ color: value ? 'inherit' : 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {displayValue || placeholder}
         </span>
-        <span className="material-symbols-outlined" style={{ fontSize: '1.1rem', color: 'var(--text-muted)', flexShrink: 0 }}>calendar_today</span>
-      </div>
+        <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '1.1rem', color: 'var(--text-muted)', flexShrink: 0 }}>calendar_today</span>
+      </button>
 
       {isOpen && (
         <div className="custom-picker-popup" style={{
@@ -115,13 +126,13 @@ const CustomDatePicker = ({ value, onChange, placeholder, dropUp = false, classN
         }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
             <button type="button" aria-label="Mês anterior" onClick={(e) => changeMonth(e, -1)} style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', padding: '4px', display: 'flex' }}>
-              <span className="material-symbols-outlined">chevron_left</span>
+              <span className="material-symbols-outlined" aria-hidden="true">chevron_left</span>
             </button>
             <span style={{ fontWeight: 'bold', textTransform: 'capitalize' }}>
               {viewDate.toLocaleString('pt-BR', { month: 'long', year: 'numeric' })}
             </span>
             <button type="button" aria-label="Próximo mês" onClick={(e) => changeMonth(e, 1)} style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', padding: '4px', display: 'flex' }}>
-              <span className="material-symbols-outlined">chevron_right</span>
+              <span className="material-symbols-outlined" aria-hidden="true">chevron_right</span>
             </button>
           </div>
 
@@ -130,30 +141,34 @@ const CustomDatePicker = ({ value, onChange, placeholder, dropUp = false, classN
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '4px' }}>
-            {days.map((d, i) => {
+            {days.map(({ key, day: d }) => {
               const isSelected = value && d && value === `${viewDate.getFullYear()}-${String(viewDate.getMonth() + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
               const isToday = !value && d === new Date().getDate() && viewDate.getMonth() === new Date().getMonth() && viewDate.getFullYear() === new Date().getFullYear();
 
               let classes = 'custom-picker-option';
               if (isSelected) classes += ' active';
 
+              if (!d) {
+                return <div key={key} aria-hidden="true" style={{ height: '32px' }} />;
+              }
+
               return (
-                <div
-                  key={i}
+                <button
+                  type="button"
+                  key={key}
                   className={classes}
-                  role={d ? 'button' : undefined} tabIndex={d ? 0 : undefined}
-                  aria-label={d ? `${d}/${viewDate.getMonth() + 1}/${viewDate.getFullYear()}` : undefined}
-                  onKeyDown={e => { if (d && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); handleSelectDate(d); } }}
+                  aria-label={`${d}/${viewDate.getMonth() + 1}/${viewDate.getFullYear()}`}
                   onClick={() => handleSelectDate(d)}
                   style={{
                     height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    borderRadius: '8px', cursor: d ? 'pointer' : 'default', padding: 0,
-                    border: isToday && !isSelected ? '1px solid var(--accent-color)' : '1px solid transparent',
-                    color: !d ? 'transparent' : ''
+                    borderRadius: '8px', cursor: 'pointer', padding: 0,
+                    background: isSelected ? undefined : 'transparent',
+                    color: isSelected ? undefined : 'inherit',
+                    border: isToday && !isSelected ? '1px solid var(--accent-color)' : '1px solid transparent'
                   }}
                 >
                   {d}
-                </div>
+                </button>
               );
             })}
           </div>
@@ -237,10 +252,10 @@ const CustomTimePicker = ({ value, onChange, placeholder, dropUp = false, classN
         containerRef.current?.querySelector('.custom-input')?.focus();
       }
     }} style={{ position: 'relative', width: '100%', zIndex: isOpen ? 1000 : 1 }}>
-      <div
+      <button
+        type="button"
         className={className || 'custom-input'}
-        role="button" tabIndex={0} aria-expanded={isOpen}
-        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setIsOpen(v => !v); } }}
+        aria-expanded={isOpen}
         onClick={() => setIsOpen(!isOpen)}
         style={{
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
@@ -248,8 +263,8 @@ const CustomTimePicker = ({ value, onChange, placeholder, dropUp = false, classN
         }}
       >
         <span style={{ color: value ? 'inherit' : 'var(--text-muted)' }}>{value || placeholder}</span>
-        <span className="material-symbols-outlined" style={{ fontSize: '1.2rem', color: 'var(--text-muted)' }}>schedule</span>
-      </div>
+        <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '1.2rem', color: 'var(--text-muted)' }}>schedule</span>
+      </button>
 
       {isOpen && (
         <div className="custom-picker-popup" style={{
@@ -261,7 +276,7 @@ const CustomTimePicker = ({ value, onChange, placeholder, dropUp = false, classN
             padding: '14px 16px', borderBottom: '1px solid var(--border-color)',
             background: 'rgba(0, 139, 255, 0.08)'
           }}>
-            <span className="material-symbols-outlined" style={{ fontSize: '1.1rem', color: 'var(--text-color)' }}>schedule</span>
+            <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '1.1rem', color: 'var(--text-color)' }}>schedule</span>
             <span style={{ fontWeight: 700, fontSize: '0.85rem', letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--text-color)' }}>
               Selecione o horário
             </span>
@@ -281,23 +296,15 @@ const CustomTimePicker = ({ value, onChange, placeholder, dropUp = false, classN
               paddingRight: '6px', ...hideScrollbarStyle
             }}>
               {hours.map(h => (
-                <div
+                <button
+                  type="button"
                   key={h} ref={tempHour === h ? hourRef : null}
-                  role="button" tabIndex={0} aria-label={`Hora ${h}`}
-                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleHourClick(h); } }}
+                  aria-label={`Hora ${h}`}
                   onClick={() => handleHourClick(h)}
-                  className="time-picker-item"
-                  style={{
-                    padding: '8px 0', textAlign: 'center', borderRadius: '10px', cursor: 'pointer',
-                    fontSize: '0.95rem', fontWeight: tempHour === h ? 700 : 400,
-                    transition: 'all 0.2s',
-                    background: tempHour === h ? '#005fd2' : 'transparent',
-                    color: tempHour === h ? '#ffffff' : 'var(--text-color)',
-                    border: tempHour === h ? '1px solid rgba(0, 139, 255, 0.5)' : '1px solid transparent',
-                  }}
+                  className={`time-picker-item${tempHour === h ? ' is-selected' : ''}`}
                 >
                   {h}
-                </div>
+                </button>
               ))}
             </div>
 
@@ -312,23 +319,15 @@ const CustomTimePicker = ({ value, onChange, placeholder, dropUp = false, classN
               paddingLeft: '6px', ...hideScrollbarStyle
             }}>
               {minutes.map(m => (
-                <div
+                <button
+                  type="button"
                   key={m} ref={tempMin === m ? minRef : null}
-                  role="button" tabIndex={0} aria-label={`Minuto ${m}`}
-                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleMinClick(m); } }}
+                  aria-label={`Minuto ${m}`}
                   onClick={() => handleMinClick(m)}
-                  className="time-picker-item"
-                  style={{
-                    padding: '8px 0', textAlign: 'center', borderRadius: '10px', cursor: 'pointer',
-                    fontSize: '0.95rem', fontWeight: tempMin === m ? 700 : 400,
-                    transition: 'all 0.2s',
-                    background: tempMin === m ? '#005fd2' : 'transparent',
-                    color: tempMin === m ? '#ffffff' : 'var(--text-color)',
-                    border: tempMin === m ? '1px solid rgba(0, 139, 255, 0.5)' : '1px solid transparent',
-                  }}
+                  className={`time-picker-item${tempMin === m ? ' is-selected' : ''}`}
                 >
                   {m}
-                </div>
+                </button>
               ))}
             </div>
           </div>
@@ -368,65 +367,58 @@ function EventCardItem({
     : canManagePublic;
 
   return (
-    <div
-      className="event-card"
-      role="button"
-      tabIndex={0}
-      aria-label={`Abrir detalhes de ${evento.titulo}`}
-      onClick={() => onOpen(evento)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          onOpen(evento);
-        }
-      }}
-      style={{ cursor: 'pointer' }}
-    >
-      <div className="event-card-icon">
-        <span className="material-symbols-outlined" style={{ color: textColor }}>
-          {getAreaIcon(evento.area)}
-        </span>
-      </div>
+    <article className="event-card">
+      <button
+        type="button"
+        className="event-card-open"
+        aria-label={`Abrir detalhes de ${evento.titulo}`}
+        onClick={() => onOpen(evento)}
+      >
+        <div className="event-card-icon">
+          <span className="material-symbols-outlined" aria-hidden="true" style={{ color: textColor }}>
+            {getAreaIcon(evento.area)}
+          </span>
+        </div>
 
-      <div className="event-card-body">
-        <h3 className="event-card-title">{evento.titulo}</h3>
-        <div className="event-card-date">
-          {formatEventSchedule(evento) || `${evento.data} · ${evento.horario}`}
+        <div className="event-card-body">
+          <h3 className="event-card-title">{evento.titulo}</h3>
+          <div className="event-card-date">
+            {formatEventSchedule(evento) || `${evento.data} · ${evento.horario}`}
+          </div>
+          {evento.descricao && (
+            <p className="event-card-desc">{evento.descricao}</p>
+          )}
+          <div className="event-card-footer">
+            {visaoEventos === 'MEUS' && evento.criadoPorMim && (
+              <span className="event-tag event-tag--personal">Compromisso privado</span>
+            )}
+            {evento.salvoNaAgenda && (
+              <span className="event-tag event-tag--saved">Público salvo</span>
+            )}
+            {evento.fonteUrl && (
+              <span className="event-tag" title="Fonte: Agenda UnB Notícias">
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '0.9rem', flexShrink: 0 }}>newspaper</span>
+                <span className="event-tag-text">UnB Notícias</span>
+              </span>
+            )}
+            {evento.campus && (
+              <span className="event-tag">
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '0.9rem', flexShrink: 0 }}>location_on</span>
+                <span className="event-tag-text">{evento.campus}</span>
+              </span>
+            )}
+            {evento.local && (
+              <span className="event-tag">
+                <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '0.9rem', flexShrink: 0 }}>meeting_room</span>
+                <span className="event-tag-text">{evento.local}</span>
+              </span>
+            )}
+          </div>
         </div>
-        {evento.descricao && (
-          <p className="event-card-desc">{evento.descricao}</p>
-        )}
-        <div className="event-card-footer">
-          {visaoEventos === 'MEUS' && evento.criadoPorMim && (
-            <span className="event-tag event-tag--personal">Compromisso privado</span>
-          )}
-          {evento.salvoNaAgenda && (
-            <span className="event-tag event-tag--saved">Público salvo</span>
-          )}
-          {evento.fonteUrl && (
-            <span className="event-tag" title="Fonte: Agenda UnB Notícias">
-              <span className="material-symbols-outlined" style={{ fontSize: '0.9rem', flexShrink: 0 }}>newspaper</span>
-              <span className="event-tag-text">UnB Notícias</span>
-            </span>
-          )}
-          {evento.campus && (
-            <span className="event-tag">
-              <span className="material-symbols-outlined" style={{ fontSize: '0.9rem', flexShrink: 0 }}>location_on</span>
-              <span className="event-tag-text">{evento.campus}</span>
-            </span>
-          )}
-          {evento.local && (
-            <span className="event-tag">
-              <span className="material-symbols-outlined" style={{ fontSize: '0.9rem', flexShrink: 0 }}>meeting_room</span>
-              <span className="event-tag-text">{evento.local}</span>
-            </span>
-          )}
-        </div>
-      </div>
+      </button>
 
       {(canEdit || canRemove) && (
         <div
-          onClick={(event) => event.stopPropagation()}
           style={{ position: 'absolute', top: '9px', right: '10px', display: 'flex', gap: '6px' }}
         >
           {canEdit && (
@@ -438,7 +430,7 @@ function EventCardItem({
               className="event-card-delete"
               style={{ position: 'static' }}
             >
-              <span className="material-symbols-outlined" style={{ fontSize: '1.1rem' }}>edit</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '1.1rem' }}>edit</span>
             </button>
           )}
           {canRemove && (
@@ -450,12 +442,392 @@ function EventCardItem({
               className="event-card-delete"
               style={{ position: 'static' }}
             >
-              <span className="material-symbols-outlined" style={{ fontSize: '1.1rem' }}>{evento.salvoNaAgenda ? 'bookmark_remove' : 'delete'}</span>
+              <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: '1.1rem' }}>{evento.salvoNaAgenda ? 'bookmark_remove' : 'delete'}</span>
             </button>
           )}
         </div>
       )}
+    </article>
+  );
+}
+
+const TURNO_OPTIONS = [
+  { label: 'Matutino (06h - 12h)', value: 'Matutino' },
+  { label: 'Vespertino (12h - 18h)', value: 'Vespertino' },
+  { label: 'Noturno (18h - 06h)', value: 'Noturno' },
+  { label: 'Dia inteiro', value: 'Dia inteiro' },
+];
+
+function resolveInitialVisao(urlAba, savedVisao) {
+  if (urlAba === 'meus') return 'MEUS';
+  if (urlAba === 'publicos') return 'Públicos';
+  return savedVisao;
+}
+
+function buildVisibilityOptions({ eventoEmEdicao, editingPublic, isProfessor, isAdmin, profile }) {
+  if (eventoEmEdicao) {
+    return [editingPublic ? { label: 'Público', value: 'Público' } : { label: 'Apenas para mim', value: 'Privado' }];
+  }
+  return [
+    ...((isProfessor || isAdmin) ? [{ label: 'Público', value: 'Público' }] : []),
+    ...(profile?.papel === 'student' ? [{ label: 'Sugerir evento', value: 'Sugestão' }] : []),
+    { label: 'Apenas para mim', value: 'Privado' },
+  ];
+}
+
+function getTurnoByEvento(evento) {
+  if (evento.diaInteiro || evento.horario === 'Dia inteiro') return 'Dia inteiro';
+  if (!evento.horario) return null;
+  const [hora] = evento.horario.split(':').map(Number);
+  if (Number.isNaN(hora)) return null;
+  if (hora >= 6 && hora < 12) return 'Matutino';
+  if (hora >= 12 && hora < 18) return 'Vespertino';
+  return 'Noturno';
+}
+
+function validateEventInput({ titulo, data, dataFim, diaInteiro, horario, visibilidade }) {
+  const tituloLimpo = titulo.trim();
+  if (!tituloLimpo) return 'Informe o título do evento.';
+  if (tituloLimpo.length < 3) return 'O título do evento deve ter pelo menos 3 caracteres.';
+  if (!data) return 'Selecione uma data de início para o evento.';
+  if (dataFim && dataFim < data) return 'A data de término não pode ser anterior à data de início.';
+  if (!diaInteiro && !horario) return 'Selecione um horário de início ou marque como dia inteiro.';
+  if (!visibilidade) return 'Selecione a visibilidade do evento.';
+  return '';
+}
+
+function resolveSavedEventMessage({ editingPublic, eventoEmEdicao, visibilidade }) {
+  if (editingPublic) return 'Alterações no evento público salvas com sucesso.';
+  if (eventoEmEdicao) return 'Alterações no evento salvas com sucesso.';
+  return visibilidade === 'Público'
+    ? 'Evento público publicado na agenda.'
+    : 'Compromisso privado adicionado à sua agenda.';
+}
+
+async function fetchMyEventsList() {
+  const [personal, saved] = await Promise.all([eventsApi.listPersonal(), eventsApi.listSaved()]);
+  return [
+    ...personal.map(event => toUiEvent(event, true)),
+    ...saved.map(event => ({ ...toUiEvent(event), salvoNaAgenda: true })),
+  ].sort((a, b) => `${a.data}T${a.horario}`.localeCompare(`${b.data}T${b.horario}`));
+}
+
+function matchesEventFilters(evento, { visaoEventos, filtroArea, filtroCampus, filtroTurno, filtroDataInicio, filtroDataFim }) {
+  const matchVisao = visaoEventos === 'Públicos' ? evento.visibilidade === 'Público' : evento.criadoPorMim || evento.salvoNaAgenda;
+  if (!matchVisao) return false;
+  if (filtroArea.length && !filtroArea.includes(evento.area)) return false;
+  if (filtroCampus.length && !filtroCampus.includes(evento.campus)) return false;
+  if (filtroTurno.length && !filtroTurno.includes(getTurnoByEvento(evento))) return false;
+  const evInicio = evento.data || '';
+  const evFim = evento.dataFim || evInicio;
+  if (filtroDataInicio && (!evFim || evFim < filtroDataInicio)) return false;
+  if (filtroDataFim && (!evInicio || evInicio > filtroDataFim)) return false;
+  return true;
+}
+
+function resolveEmptyEventsCopy(hasActiveFilters, visaoEventos) {
+  if (hasActiveFilters) return 'Nenhum evento corresponde à combinação atual de filtros.';
+  return visaoEventos === 'MEUS'
+    ? 'Você ainda não possui compromissos pessoais ou eventos salvos na sua agenda.'
+    : 'Nenhum evento público cadastrado no momento.';
+}
+
+function resolveEventSubmitLabel(savingEvent, eventoEmEdicao, visibilidade) {
+  if (savingEvent) return 'Enviando…';
+  if (eventoEmEdicao) return 'Salvar alterações';
+  return visibilidade === 'Sugestão' ? 'Enviar sugestão' : 'Salvar Evento';
+}
+
+function resolveRemovalMessage(visaoEventos, salvoNaAgenda) {
+  if (visaoEventos === 'MEUS' && salvoNaAgenda) {
+    return 'Este evento público deixará de aparecer na sua agenda pessoal, mas continuará disponível no catálogo público.';
+  }
+  return visaoEventos === 'MEUS'
+    ? 'Este compromisso particular será excluído permanentemente da sua agenda.'
+    : 'Este evento público será excluído permanentemente do catálogo para toda a comunidade.';
+}
+
+function resolveRemovalConfirmLabel(removendoEvento, salvoNaAgenda) {
+  if (removendoEvento) return 'Processando…';
+  return salvoNaAgenda ? 'Remover da agenda' : 'Confirmar exclusão';
+}
+
+function EventsFiltersBar({
+  filtersOpen, searchQuery, onSearchChange, normalizedQuery, filterCount, onToggleFilters,
+  user, visaoEventos, onMobileExportTarget, onOpenCreate,
+  areasOptions, filtroArea, onFiltroArea, campiOptions, filtroCampus, onFiltroCampus,
+  filtroTurno, onFiltroTurno, filtroDataInicio, onFiltroDataInicio, filtroDataFim, onFiltroDataFim,
+  hasActiveFilters, onClearFilters,
+}) {
+  return (
+    <div className="events-find">
+      <div className="events-search-field">
+        <Icon>search</Icon>
+        <input
+          type="search"
+          aria-label="Buscar eventos e comunicados"
+          placeholder="Buscar eventos e comunicados"
+          className={normalizedQuery ? 'has-selection' : undefined}
+          value={searchQuery}
+          onChange={(e) => onSearchChange(e.target.value)}
+        />
+      </div>
+      <button type="button" className="manage-button events-filters-toggle" aria-expanded={filtersOpen}
+        aria-controls="event-filters" onClick={onToggleFilters}>
+        <Icon>tune</Icon>Filtros
+        {filterCount > 0 && (
+          <span className="events-filter-count" aria-label={`${filterCount} ${filterCount === 1 ? 'grupo de filtros ativo' : 'grupos de filtros ativos'}`}>
+            {filterCount}
+          </span>
+        )}
+      </button>
+      {user && visaoEventos === 'MEUS' && <div className="events-export-mobile" ref={onMobileExportTarget} />}
+      {user && (
+        <button
+          type="button"
+          className="manage-button primary events-create-button"
+          onClick={onOpenCreate}
+        >
+          <Icon>add</Icon><span>Criar Evento</span>
+        </button>
+      )}
+      <fieldset id="event-filters" className="events-filters-bar" aria-label="Filtros de eventos" data-expanded={filtersOpen}>
+        <CustomSelect
+          options={areasOptions} value={filtroArea} onChange={onFiltroArea} placeholder="Todas as áreas"
+          className="filter-pill" ariaLabel="Filtrar por área" multiple
+        />
+        <CustomSelect
+          options={campiOptions} value={filtroCampus} onChange={onFiltroCampus} placeholder="Qualquer campus"
+          className="filter-pill" ariaLabel="Filtrar por campus" multiple
+        />
+        <CustomSelect
+          options={TURNO_OPTIONS} value={filtroTurno} onChange={onFiltroTurno} placeholder="Qualquer turno"
+          className="filter-pill" ariaLabel="Filtrar por turno" multiple
+        />
+        <CustomDatePicker
+          value={filtroDataInicio}
+          onChange={onFiltroDataInicio}
+          placeholder="De (início)"
+          className="filter-pill"
+          ariaLabel="Filtrar a partir da data"
+        />
+        <CustomDatePicker
+          value={filtroDataFim}
+          onChange={onFiltroDataFim}
+          placeholder="Até (término)"
+          className="filter-pill"
+          ariaLabel="Filtrar até a data"
+        />
+
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={onClearFilters}
+            className="management-text-button events-clear-filters"
+          >
+            Limpar Filtros
+          </button>
+        )}
+      </fieldset>
     </div>
+  );
+}
+
+function EventsContentView({
+  modoVisualizacao, eventosFiltrados, carregandoEventos, erroEventos, hasActiveFilters,
+  onClearFilters, visaoEventos, canManagePublic, textColor, onOpen, onEdit, onRemove,
+}) {
+  if (modoVisualizacao === 'calendario') {
+    return (
+      <EventCalendar
+        events={eventosFiltrados}
+        loading={carregandoEventos}
+        error={Boolean(erroEventos)}
+        hasActiveFilters={hasActiveFilters}
+        onClearFilters={onClearFilters}
+      />
+    );
+  }
+  if (carregandoEventos) return <EventsLoading />;
+  if (erroEventos) return null;
+  if (eventosFiltrados.length === 0) {
+    return (
+      <div className="empty-state events-empty-state">
+        <Icon>event_busy</Icon>
+        <h3>Nenhum evento encontrado</h3>
+        <p>{resolveEmptyEventsCopy(hasActiveFilters, visaoEventos)}</p>
+        {hasActiveFilters && (
+          <button type="button" className="manage-button primary" onClick={onClearFilters}>Limpar filtros</button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="events-grid">
+      {eventosFiltrados.map((evento) => (
+        <EventCardItem
+          key={`${evento.visibilidade}-${evento.id}`}
+          evento={evento}
+          visaoEventos={visaoEventos}
+          canManagePublic={canManagePublic(evento)}
+          textColor={textColor}
+          onOpen={onOpen}
+          onEdit={onEdit}
+          onRemove={onRemove}
+        />
+      ))}
+    </div>
+  );
+}
+
+function EventFormModal({
+  isOpen, eventoEmEdicao, editingPublic, savingEvent, erroEventos,
+  titulo, setTitulo, descricao, setDescricao, diaInteiro, onToggleAllDay,
+  data, setData, horario, setHorario, dataFim, setDataFim, horarioFim, setHorarioFim,
+  campiOptions, campus, setCampus, areasOptions, area, setArea,
+  local, setLocal, visibilidadeOptions, visibilidade, setVisibilidade,
+  linkExterno, setLinkExterno, textMuted, borderColor, onClose, onSubmit,
+}) {
+  if (!isOpen) return null;
+  let dialogTitle = 'Novo Evento';
+  if (eventoEmEdicao) {
+    dialogTitle = editingPublic ? 'Editar Evento Público' : 'Editar Evento Pessoal';
+  }
+  return (
+    <Modal
+      className="event-create-dialog"
+      title={dialogTitle}
+      busy={savingEvent}
+      onClose={onClose}
+    >
+      <form onSubmit={onSubmit} className="modal-form">
+        {erroEventos && <EventError message={erroEventos} compact />}
+
+        <div>
+          <label htmlFor="event-title" className="modal-label">TÍTULO DO EVENTO *</label>
+          <input id="event-title" type="text" required minLength={3} maxLength={200} value={titulo} onChange={(e) => setTitulo(e.target.value)} placeholder="Dê um título breve para o seu evento..." className="custom-input" />
+        </div>
+        <div>
+          <label htmlFor="event-description" className="modal-label">DESCRIÇÃO</label>
+          <textarea id="event-description" maxLength={10000} value={descricao} onChange={(e) => setDescricao(e.target.value)}
+            placeholder="Forneça mais detalhes..." className="custom-input event-description-input" />
+        </div>
+
+        <label htmlFor="event-all-day" style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontWeight: 600, fontSize: '0.92rem' }}>
+          <input
+            id="event-all-day"
+            type="checkbox"
+            checked={diaInteiro}
+            onChange={e => onToggleAllDay(e.target.checked)}
+          />{' '}
+          Evento de dia inteiro
+        </label>
+
+        <div className="event-form-row">
+          <div>
+            <span className="modal-label">DATA DE INÍCIO *</span>
+            <CustomDatePicker value={data} onChange={setData} placeholder="dd/mm/aaaa" className="custom-input" />
+          </div>
+          {!diaInteiro && (
+            <div>
+              <span className="modal-label">HORÁRIO DE INÍCIO *</span>
+              <CustomTimePicker value={horario} onChange={setHorario} placeholder="-- : --" className="custom-input" />
+            </div>
+          )}
+        </div>
+
+        <div className="event-form-row">
+          <div>
+            <span className="modal-label">DATA DE TÉRMINO (OPCIONAL)</span>
+            <CustomDatePicker value={dataFim} onChange={setDataFim} placeholder="Mesmo dia ou término" className="custom-input" />
+          </div>
+          {!diaInteiro && (
+            <div>
+              <span className="modal-label">HORÁRIO DE TÉRMINO (OPCIONAL)</span>
+              <CustomTimePicker value={horarioFim} onChange={setHorarioFim} placeholder="-- : --" className="custom-input" />
+            </div>
+          )}
+        </div>
+
+        <div className="event-form-row">
+          <div>
+            <span className="modal-label">CAMPUS</span>
+            <CustomSelect options={campiOptions} value={campus} onChange={setCampus} placeholder="Selecione..." ariaLabel="Campus" dropUp />
+          </div>
+          <div>
+            <span className="modal-label">ÁREA</span>
+            <CustomSelect options={areasOptions} value={area} onChange={setArea} placeholder="Selecione..." ariaLabel="Área" dropUp />
+          </div>
+        </div>
+        <div className="event-form-row">
+          <div>
+            <label htmlFor="event-location" className="modal-label">LOCAL EXATO</label>
+            <input id="event-location" type="text" maxLength={250} value={local} onChange={(e) => setLocal(e.target.value)} placeholder="Ex: Auditório, S9, MOCAP..." className="custom-input" />
+          </div>
+          <div>
+            <span className="modal-label">VISIBILIDADE *</span>
+            <CustomSelect
+              options={visibilidadeOptions}
+              value={visibilidade}
+              onChange={setVisibilidade}
+              placeholder="Selecione..."
+              ariaLabel="Visibilidade"
+              allowClear={!eventoEmEdicao}
+              disabled={Boolean(eventoEmEdicao)}
+              dropUp
+            />
+          </div>
+        </div>
+        {visibilidade === 'Sugestão' && <p id="suggestion-help" className="management-muted">Seu evento será analisado por professores e administradores antes da publicação. Você receberá a confirmação e o resultado pelo sino de notificações.</p>}
+        <div>
+          <label htmlFor="event-url" className="modal-label">LINK EXTERNO</label>
+          <input id="event-url" type="url" maxLength={2000} value={linkExterno} onChange={(e) => setLinkExterno(e.target.value)} placeholder="Ex: https://sigaa.unb.br/..." className="custom-input" />
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '1rem' }}>
+          <button type="button" disabled={savingEvent} onClick={onClose} style={{ padding: '12px 20px', borderRadius: '16px', background: 'transparent', color: textMuted, border: `1px solid ${borderColor}`, cursor: 'pointer', fontWeight: 600 }}>
+            Cancelar
+          </button>
+          <button type="submit" disabled={savingEvent} style={{ padding: '12px 24px', borderRadius: '16px', background: 'rgba(0, 95, 210, 1)', color: '#fff', border: 'none', cursor: 'pointer', fontWeight: 600, boxShadow: '0 4px 15px rgba(0, 139, 255, 0.3)' }}>
+            {resolveEventSubmitLabel(savingEvent, eventoEmEdicao, visibilidade)}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function RemoveEventModal({ eventoParaRemover, removendoEvento, visaoEventos, onCancel, onConfirm }) {
+  if (!eventoParaRemover) return null;
+  return (
+    <Modal
+      title={eventoParaRemover.salvoNaAgenda ? 'Remover dos meus eventos' : 'Confirmar exclusão'}
+      busy={removendoEvento}
+      onClose={() => { if (!removendoEvento) onCancel(); }}
+    >
+      <p className="dialog-event-title">{eventoParaRemover.titulo}</p>
+      <p className="management-muted" style={{ marginBottom: '16px' }}>
+        {resolveRemovalMessage(visaoEventos, eventoParaRemover.salvoNaAgenda)}
+      </p>
+      <footer className="dialog-actions">
+        <button
+          type="button"
+          className="manage-button"
+          disabled={removendoEvento}
+          onClick={onCancel}
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          className="manage-button primary"
+          disabled={removendoEvento}
+          onClick={onConfirm}
+        >
+          {resolveRemovalConfirmLabel(removendoEvento, eventoParaRemover.salvoNaAgenda)}
+        </button>
+      </footer>
+    </Modal>
   );
 }
 
@@ -483,7 +855,7 @@ export default function SegundaPagina() {
   // --- ESTADOS DA APLICAÇÃO (COM PERSISTÊNCIA DE FILTROS) ---
   const savedFilters = useMemo(() => getStoredEventFilters(), []);
   const urlAba = searchParams.get('aba');
-  const initialVisao = urlAba === 'meus' ? 'MEUS' : (urlAba === 'publicos' ? 'Públicos' : savedFilters.visaoEventos);
+  const initialVisao = resolveInitialVisao(urlAba, savedFilters.visaoEventos);
   const initialCachedPublic = initialVisao === 'Públicos' ? eventsApi.getCachedPublic() : null;
   const [eventos, setEventos] = useState(() => initialCachedPublic ? initialCachedPublic.map(event => toUiEvent(event)) : []);
   const [carregandoEventos, setCarregandoEventos] = useState(() => !initialCachedPublic);
@@ -556,22 +928,12 @@ export default function SegundaPagina() {
     [categoriesList],
   );
   const campiOptions = UNB_CAMPUSES;
-  const turnoOptions = [
-    { label: 'Matutino (06h - 12h)', value: 'Matutino' },
-    { label: 'Vespertino (12h - 18h)', value: 'Vespertino' },
-    { label: 'Noturno (18h - 06h)', value: 'Noturno' },
-    { label: 'Dia inteiro', value: 'Dia inteiro' },
-  ];
   const editingPublic = Boolean(
-    eventoEmEdicao && eventoEmEdicao.visibilidade === 'Público' && !eventoEmEdicao.criadoPorMim,
+    eventoEmEdicao?.visibilidade === 'Público' && !eventoEmEdicao.criadoPorMim,
   );
-  const visibilidadeOptions = eventoEmEdicao
-    ? [editingPublic ? { label: 'Público', value: 'Público' } : { label: 'Apenas para mim', value: 'Privado' }]
-    : [
-      ...((isProfessor || isAdmin) ? [{ label: 'Público', value: 'Público' }] : []),
-      ...(profile?.papel === 'student' ? [{ label: 'Sugerir evento', value: 'Sugestão' }] : []),
-      { label: 'Apenas para mim', value: 'Privado' },
-    ];
+  const visibilidadeOptions = buildVisibilityOptions({
+    eventoEmEdicao, editingPublic, isProfessor, isAdmin, profile,
+  });
 
   useEffect(() => {
     if (!professorId || visaoEventos !== 'Públicos') {
@@ -598,68 +960,47 @@ export default function SegundaPagina() {
     return () => { active = false; };
   }, [professorId, visaoEventos, publishedEventsRevision]);
 
+  const myEventsUserId = visaoEventos === 'MEUS' ? user?.id : null;
   useEffect(() => {
     let active = true;
-    const loadEvents = async () => {
-      setErroEventos('');
-      if (visaoEventos === 'MEUS') {
-        if (!user) {
-          setEventos([]);
-          setCarregandoEventos(false);
-          setErroEventos('Entre na sua conta para acessar seus eventos e compromissos.');
-          return;
-        }
-        setCarregandoEventos(true);
-        try {
-          const [personal, saved] = await Promise.all([eventsApi.listPersonal(), eventsApi.listSaved()]);
-          const mappedEvents = [
-            ...personal.map(event => toUiEvent(event, true)),
-            ...saved.map(event => ({ ...toUiEvent(event), salvoNaAgenda: true })),
-          ].sort((a, b) => `${a.data}T${a.horario}`.localeCompare(`${b.data}T${b.horario}`));
-          if (active) setEventos(mappedEvents);
-        } catch (error) {
-          if (active) setErroEventos(error.message || 'Não foi possível carregar os eventos.');
-        } finally {
-          if (active) setCarregandoEventos(false);
-        }
+    const loadPersonalEvents = async () => {
+      if (!user) {
+        setEventos([]);
+        setCarregandoEventos(false);
+        setErroEventos('Entre na sua conta para acessar seus eventos e compromissos.');
         return;
       }
-
-      const cached = eventsApi.getCachedPublic();
-      if (cached) {
-        setEventos(cached.map(event => toUiEvent(event)));
-        setCarregandoEventos(false);
-      } else {
-        setCarregandoEventos(true);
-      }
-
+      setCarregandoEventos(true);
       try {
-        const result = await eventsApi.listPublic();
-        if (active) {
-          setEventos(result.map(event => toUiEvent(event)));
-        }
+        const mapped = await fetchMyEventsList();
+        if (active) setEventos(mapped);
       } catch (error) {
-        if (active && !cached) {
-          setErroEventos(error.message || 'Não foi possível carregar os eventos.');
-        }
+        if (active) setErroEventos(error.message || 'Não foi possível carregar os eventos.');
       } finally {
         if (active) setCarregandoEventos(false);
       }
     };
-    loadEvents();
+    const loadPublicEvents = async () => {
+      const cached = eventsApi.getCachedPublic();
+      setEventos(cached ? cached.map(event => toUiEvent(event)) : []);
+      setCarregandoEventos(!cached);
+      try {
+        const result = await eventsApi.listPublic();
+        if (active) setEventos(result.map(event => toUiEvent(event)));
+      } catch (error) {
+        if (active && !cached) setErroEventos(error.message || 'Não foi possível carregar os eventos.');
+      } finally {
+        if (active) setCarregandoEventos(false);
+      }
+    };
+    const loadEvents = async () => {
+      setErroEventos('');
+      if (visaoEventos === 'MEUS') await loadPersonalEvents();
+      else await loadPublicEvents();
+    };
+    void loadEvents();
     return () => { active = false; };
-  }, [visaoEventos, visaoEventos === 'MEUS' ? user?.id : null, reloadRevision]);
-
-  // --- FUNÇÕES AUXILIARES ---
-  const getTurnoByEvento = (evento) => {
-    if (evento.diaInteiro || evento.horario === 'Dia inteiro') return 'Dia inteiro';
-    if (!evento.horario) return null;
-    const [hora] = evento.horario.split(':').map(Number);
-    if (Number.isNaN(hora)) return null;
-    if (hora >= 6 && hora < 12) return 'Matutino';
-    if (hora >= 12 && hora < 18) return 'Vespertino';
-    return 'Noturno';
-  };
+  }, [visaoEventos, myEventsUserId, reloadRevision]);
 
   // --- HANDLERS ---
   const resetModal = () => {
@@ -679,32 +1020,54 @@ export default function SegundaPagina() {
     setErroEventos('');
   };
 
+  const applySavedEventToState = (mappedEvent, isPersonalResult) => {
+    if (!isPersonalResult && visaoEventos !== 'Públicos') {
+      setVisaoEventos('Públicos');
+      setEventos([mappedEvent]);
+      return;
+    }
+    if (isPersonalResult && visaoEventos !== 'MEUS') {
+      setVisaoEventos('MEUS');
+      setEventos([mappedEvent]);
+      return;
+    }
+    setEventos((current) => {
+      if (!eventoEmEdicao) return [mappedEvent, ...current];
+      return current.map((event) => (
+        event.id === mappedEvent.id && event.visibilidade === mappedEvent.visibilidade
+          ? mappedEvent
+          : event
+      ));
+    });
+  };
+
+  const persistEventMutation = async (payload) => {
+    if (editingPublic) {
+      if (!canManagePublic(eventoEmEdicao)) {
+        throw new Error('Apenas o autor ou um administrador pode editar este evento.');
+      }
+      return eventsApi.updatePublic(eventoEmEdicao.id, payload);
+    }
+    if (eventoEmEdicao) return eventsApi.updatePersonal(eventoEmEdicao.id, payload);
+    if (visibilidade !== 'Público') return eventsApi.createPersonal(payload);
+
+    const created = await eventsApi.createPublic(payload);
+    if (professorId) {
+      setPublishedEvents(current => ({
+        userId: professorId,
+        ids: new Set([created.id, ...(current?.userId === professorId ? current.ids : [])]),
+        failed: current?.userId === professorId && current.failed,
+      }));
+    }
+    return created;
+  };
+
   const handleAdicionarEvento = async (e) => {
     e.preventDefault();
     if (savingEventRef.current) return;
-    const tituloLimpo = titulo.trim();
-    if (!tituloLimpo) {
-      setErroEventos('Informe o título do evento.');
-      return;
-    }
-    if (tituloLimpo.length < 3) {
-      setErroEventos('O título do evento deve ter pelo menos 3 caracteres.');
-      return;
-    }
-    if (!data) {
-      setErroEventos('Selecione uma data de início para o evento.');
-      return;
-    }
-    if (dataFim && dataFim < data) {
-      setErroEventos('A data de término não pode ser anterior à data de início.');
-      return;
-    }
-    if (!diaInteiro && !horario) {
-      setErroEventos('Selecione um horário de início ou marque como dia inteiro.');
-      return;
-    }
-    if (!visibilidade) {
-      setErroEventos('Selecione a visibilidade do evento.');
+    const validationError = validateEventInput({ titulo, data, dataFim, diaInteiro, horario, visibilidade });
+    if (validationError) {
+      setErroEventos(validationError);
       return;
     }
 
@@ -713,19 +1076,8 @@ export default function SegundaPagina() {
     try {
       setErroEventos('');
       const payload = toApiEvent({
-        titulo,
-        data,
-        dataFim,
-        horario,
-        horarioFim,
-        diaInteiro,
-        campus,
-        local,
-        area,
-        descricao,
-        linkExterno,
+        titulo, data, dataFim, horario, horarioFim, diaInteiro, campus, local, area, descricao, linkExterno,
       });
-      let savedEvent;
       if (visibilidade === 'Sugestão' && !eventoEmEdicao) {
         await eventsApi.suggest(payload);
         window.dispatchEvent(new Event('suggestion-submitted'));
@@ -734,52 +1086,14 @@ export default function SegundaPagina() {
         setIsModalOpen(false);
         return;
       }
-      if (editingPublic) {
-        if (!canManagePublic(eventoEmEdicao)) {
-          throw new Error('Apenas o autor ou um administrador pode editar este evento.');
-        }
-        savedEvent = await eventsApi.updatePublic(eventoEmEdicao.id, payload);
-      } else if (eventoEmEdicao) {
-        savedEvent = await eventsApi.updatePersonal(eventoEmEdicao.id, payload);
-      } else if (visibilidade === 'Público') {
-        savedEvent = await eventsApi.createPublic(payload);
-        if (professorId) setPublishedEvents(current => ({
-          userId: professorId,
-          ids: new Set([savedEvent.id, ...(current?.userId === professorId ? current.ids : [])]),
-          failed: current?.userId === professorId && current.failed,
-        }));
-      } else {
-        savedEvent = await eventsApi.createPersonal(payload);
-      }
-
-      const isPersonalResult = editingPublic ? false : (eventoEmEdicao ? true : visibilidade !== 'Público');
-      const mappedEvent = toUiEvent(savedEvent, isPersonalResult);
-      if (!isPersonalResult && visaoEventos !== 'Públicos') {
-        setVisaoEventos('Públicos');
-        setEventos([mappedEvent]);
-      } else if (isPersonalResult && visaoEventos !== 'MEUS') {
-        setVisaoEventos('MEUS');
-        setEventos([mappedEvent]);
-      } else {
-        setEventos((current) => eventoEmEdicao
-          ? current.map((event) => (
-            event.id === mappedEvent.id && event.visibilidade === mappedEvent.visibilidade
-              ? mappedEvent
-              : event
-          ))
-          : [mappedEvent, ...current]);
-      }
+      const savedEvent = await persistEventMutation(payload);
+      let isPersonalResult = visibilidade !== 'Público';
+      if (editingPublic) isPersonalResult = false;
+      else if (eventoEmEdicao) isPersonalResult = true;
+      applySavedEventToState(toUiEvent(savedEvent, isPersonalResult), isPersonalResult);
       resetModal();
       setIsModalOpen(false);
-      setSuggestionSuccess(
-        editingPublic
-          ? 'Alterações no evento público salvas com sucesso.'
-          : eventoEmEdicao
-            ? 'Alterações no evento salvas com sucesso.'
-            : visibilidade === 'Público'
-              ? 'Evento público publicado na agenda.'
-              : 'Compromisso privado adicionado à sua agenda.',
-      );
+      setSuggestionSuccess(resolveSavedEventMessage({ editingPublic, eventoEmEdicao, visibilidade }));
     } catch (error) {
       setErroEventos(error.message || 'Não foi possível salvar o evento.');
     } finally {
@@ -855,20 +1169,12 @@ export default function SegundaPagina() {
   const hasActiveFilters = Boolean(normalizedQuery || filterCount);
 
   // --- LÓGICA DE FILTRAGEM ---
-  const eventosElegiveis = useMemo(() => {
-    return eventos.filter(evento => {
-      const matchVisao = visaoEventos === 'Públicos' ? evento.visibilidade === 'Público' : evento.criadoPorMim || evento.salvoNaAgenda;
-      const matchArea = filtroArea.length ? filtroArea.includes(evento.area) : true;
-      const matchCampus = filtroCampus.length ? filtroCampus.includes(evento.campus) : true;
-      const matchTurno = filtroTurno.length ? filtroTurno.includes(getTurnoByEvento(evento)) : true;
-      const evInicio = evento.data || '';
-      const evFim = evento.dataFim || evInicio;
-      const matchDataInicio = filtroDataInicio ? (evFim ? evFim >= filtroDataInicio : false) : true;
-      const matchDataFim = filtroDataFim ? (evInicio ? evInicio <= filtroDataFim : false) : true;
-
-      return matchVisao && matchArea && matchCampus && matchTurno && matchDataInicio && matchDataFim;
-    });
-  }, [eventos, visaoEventos, filtroArea, filtroCampus, filtroTurno, filtroDataInicio, filtroDataFim]);
+  const eventosElegiveis = useMemo(
+    () => eventos.filter(evento => matchesEventFilters(evento, {
+      visaoEventos, filtroArea, filtroCampus, filtroTurno, filtroDataInicio, filtroDataFim,
+    })),
+    [eventos, visaoEventos, filtroArea, filtroCampus, filtroTurno, filtroDataInicio, filtroDataFim],
+  );
   const eventSearchIndex = useMemo(() => buildEventSearchIndex(eventosElegiveis), [eventosElegiveis]);
   const eventosFiltrados = useMemo(
     () => normalizedQuery ? searchIndexedEvents(eventSearchIndex, normalizedQuery) : eventosElegiveis,
@@ -887,7 +1193,7 @@ export default function SegundaPagina() {
 
       <NavBar pageType="second" isDark={isDark} toggleTheme={toggleTheme} />
 
-      <main className="events-page" style={{ maxWidth: '1200px', margin: '0 auto', padding: '8rem 1.5rem 2rem' }}>
+      <main className="events-page">
 
         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '2.5rem' }}>
           <div className="btn-toggle-group">
@@ -910,81 +1216,36 @@ export default function SegundaPagina() {
           </div>
         </div>
 
-        <div className="events-find">
-            <div className="events-search-field">
-              <Icon>search</Icon>
-              <input
-                type="search"
-                aria-label="Buscar eventos e comunicados"
-                placeholder="Buscar eventos e comunicados"
-                className={normalizedQuery ? 'has-selection' : undefined}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-            </div>
-            <button type="button" className="manage-button events-filters-toggle" aria-expanded={filtersOpen}
-              aria-controls="event-filters" onClick={() => setFiltersOpen(open => !open)}>
-              <Icon>tune</Icon>Filtros
-              {filterCount > 0 && (
-                <span className="events-filter-count" aria-label={`${filterCount} ${filterCount === 1 ? 'grupo de filtros ativo' : 'grupos de filtros ativos'}`}>
-                  {filterCount}
-                </span>
-              )}
-            </button>
-            {user && visaoEventos === 'MEUS' && <div className="events-export-mobile" ref={setMobileExportTarget} />}
-            {user && (
-              <button
-                type="button"
-                className="manage-button primary events-create-button"
-                onClick={() => {
-                  resetModal();
-                  setVisibilidade(visaoEventos === 'Públicos' && (isProfessor || isAdmin) ? 'Público' : 'Privado');
-                  setIsModalOpen(true);
-                }}
-              >
-                <Icon>add</Icon><span>Criar Evento</span>
-              </button>
-            )}
-          <div id="event-filters" className="events-filters-bar" role="group" aria-label="Filtros de eventos" data-expanded={filtersOpen}>
-
-            <CustomSelect
-              options={areasOptions} value={filtroArea} onChange={setFiltroArea} placeholder="Todas as áreas"
-              className="filter-pill" ariaLabel="Filtrar por área" multiple
-            />
-            <CustomSelect
-              options={campiOptions} value={filtroCampus} onChange={setFiltroCampus} placeholder="Qualquer campus"
-              className="filter-pill" ariaLabel="Filtrar por campus" multiple
-            />
-            <CustomSelect
-              options={turnoOptions} value={filtroTurno} onChange={setFiltroTurno} placeholder="Qualquer turno"
-              className="filter-pill" ariaLabel="Filtrar por turno" multiple
-            />
-            <CustomDatePicker
-              value={filtroDataInicio}
-              onChange={setFiltroDataInicio}
-              placeholder="De (início)"
-              className="filter-pill"
-              ariaLabel="Filtrar a partir da data"
-            />
-            <CustomDatePicker
-              value={filtroDataFim}
-              onChange={setFiltroDataFim}
-              placeholder="Até (término)"
-              className="filter-pill"
-              ariaLabel="Filtrar até a data"
-            />
-
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={clearAllFilters}
-                className="management-text-button events-clear-filters"
-              >
-                Limpar Filtros
-              </button>
-            )}
-          </div>
-        </div>
+        <EventsFiltersBar
+          filtersOpen={filtersOpen}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          normalizedQuery={normalizedQuery}
+          filterCount={filterCount}
+          onToggleFilters={() => setFiltersOpen(open => !open)}
+          user={user}
+          visaoEventos={visaoEventos}
+          onMobileExportTarget={setMobileExportTarget}
+          onOpenCreate={() => {
+            resetModal();
+            setVisibilidade(visaoEventos === 'Públicos' && (isProfessor || isAdmin) ? 'Público' : 'Privado');
+            setIsModalOpen(true);
+          }}
+          areasOptions={areasOptions}
+          filtroArea={filtroArea}
+          onFiltroArea={setFiltroArea}
+          campiOptions={campiOptions}
+          filtroCampus={filtroCampus}
+          onFiltroCampus={setFiltroCampus}
+          filtroTurno={filtroTurno}
+          onFiltroTurno={setFiltroTurno}
+          filtroDataInicio={filtroDataInicio}
+          onFiltroDataInicio={setFiltroDataInicio}
+          filtroDataFim={filtroDataFim}
+          onFiltroDataFim={setFiltroDataFim}
+          hasActiveFilters={hasActiveFilters}
+          onClearFilters={clearAllFilters}
+        />
 
         <Feedback success={suggestionSuccess} />
         <div className="events-section-header">
@@ -1003,7 +1264,7 @@ export default function SegundaPagina() {
                   return next;
                 }, { replace: true })} />
             )}
-            <div className="btn-toggle-group events-view-toggle" role="group" aria-label="Visualização dos eventos">
+            <fieldset className="btn-toggle-group events-view-toggle" aria-label="Visualização dos eventos">
               <button
                 type="button"
                 className={`btn-toggle-item ${modoVisualizacao === 'lista' ? 'active' : ''}`}
@@ -1020,7 +1281,7 @@ export default function SegundaPagina() {
               >
                 Calendário
               </button>
-            </div>
+            </fieldset>
           </div>
         </div>
 
@@ -1034,198 +1295,73 @@ export default function SegundaPagina() {
           />
         )}
 
-        {modoVisualizacao === 'calendario' ? (
-          <EventCalendar
-            events={eventosFiltrados}
-            loading={carregandoEventos}
-            error={Boolean(erroEventos)}
-            hasActiveFilters={hasActiveFilters}
-            onClearFilters={clearAllFilters}
-          />
-        ) : carregandoEventos ? (
-          <EventsLoading />
-        ) : erroEventos ? null : eventosFiltrados.length === 0 ? (
-          <div className="empty-state events-empty-state">
-            <Icon>event_busy</Icon>
-            <h3>Nenhum evento encontrado</h3>
-            <p>
-              {hasActiveFilters
-                ? 'Nenhum evento corresponde à combinação atual de filtros.'
-                : visaoEventos === 'MEUS'
-                  ? 'Você ainda não possui compromissos pessoais ou eventos salvos na sua agenda.'
-                  : 'Nenhum evento público cadastrado no momento.'}
-            </p>
-            {hasActiveFilters && (
-              <button type="button" className="manage-button primary" onClick={clearAllFilters}>Limpar filtros</button>
-            )}
-          </div>
-        ) : (
-          <div className="events-grid">
-            {eventosFiltrados.map((evento) => (
-              <EventCardItem
-                key={`${evento.visibilidade}-${evento.id}`}
-                evento={evento}
-                visaoEventos={visaoEventos}
-                canManagePublic={canManagePublic(evento)}
-                textColor={textColor}
-                onOpen={ev => navigate(`/evento/${ev.id}`, { state: { evento: ev } })}
-                onEdit={handleEditarEvento}
-                onRemove={handleSolicitarRemocao}
-              />
-            ))}
-          </div>
-        )}
+        <EventsContentView
+          modoVisualizacao={modoVisualizacao}
+          eventosFiltrados={eventosFiltrados}
+          carregandoEventos={carregandoEventos}
+          erroEventos={erroEventos}
+          hasActiveFilters={hasActiveFilters}
+          onClearFilters={clearAllFilters}
+          visaoEventos={visaoEventos}
+          canManagePublic={canManagePublic}
+          textColor={textColor}
+          onOpen={ev => navigate(`/evento/${ev.id}`, { state: { evento: ev } })}
+          onEdit={handleEditarEvento}
+          onRemove={handleSolicitarRemocao}
+        />
       </main>
 
-      {isModalOpen && (
-        <Modal
-          className="event-create-dialog"
-          title={eventoEmEdicao ? (editingPublic ? 'Editar Evento Público' : 'Editar Evento Pessoal') : 'Novo Evento'}
-          busy={savingEvent}
-          onClose={() => { setIsModalOpen(false); resetModal(); }}
-        >
-            <form onSubmit={handleAdicionarEvento} className="modal-form">
-              {erroEventos && (
-                <EventError message={erroEventos} compact />
-              )}
-
-              <div>
-                <label htmlFor="event-title" className="modal-label">TÍTULO DO EVENTO *</label>
-                <input id="event-title" type="text" required minLength={3} maxLength={200} value={titulo} onChange={(e) => setTitulo(e.target.value)} placeholder="Dê um título breve para o seu evento..." className="custom-input" />
-              </div>
-              <div>
-                <label htmlFor="event-description" className="modal-label">DESCRIÇÃO</label>
-                <textarea id="event-description" maxLength={10000} value={descricao} onChange={(e) => setDescricao(e.target.value)}
-                  placeholder="Forneça mais detalhes..." className="custom-input event-description-input" />
-              </div>
-
-              <label htmlFor="event-all-day" style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontWeight: 600, fontSize: '0.92rem' }}>
-                <input
-                  id="event-all-day"
-                  type="checkbox"
-                  checked={diaInteiro}
-                  onChange={e => {
-                    const checked = e.target.checked;
-                    setDiaInteiro(checked);
-                    if (checked) {
-                      setHorario('');
-                      setHorarioFim('');
-                    }
-                  }}
-                />
-                Evento de dia inteiro
-              </label>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                <div>
-                  <label className="modal-label">DATA DE INÍCIO *</label>
-                  <CustomDatePicker value={data} onChange={setData} placeholder="dd/mm/aaaa" className="custom-input" />
-                </div>
-                {!diaInteiro && (
-                  <div>
-                    <label className="modal-label">HORÁRIO DE INÍCIO *</label>
-                    <CustomTimePicker value={horario} onChange={setHorario} placeholder="-- : --" className="custom-input" />
-                  </div>
-                )}
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                <div>
-                  <label className="modal-label">DATA DE TÉRMINO (OPCIONAL)</label>
-                  <CustomDatePicker value={dataFim} onChange={setDataFim} placeholder="Mesmo dia ou término" className="custom-input" />
-                </div>
-                {!diaInteiro && (
-                  <div>
-                    <label className="modal-label">HORÁRIO DE TÉRMINO (OPCIONAL)</label>
-                    <CustomTimePicker value={horarioFim} onChange={setHorarioFim} placeholder="-- : --" className="custom-input" />
-                  </div>
-                )}
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                <div>
-                  <label className="modal-label">CAMPUS</label>
-                  <CustomSelect options={campiOptions} value={campus} onChange={setCampus} placeholder="Selecione..." ariaLabel="Campus" dropUp />
-                </div>
-                <div>
-                  <label className="modal-label">ÁREA</label>
-                  <CustomSelect options={areasOptions} value={area} onChange={setArea} placeholder="Selecione..." ariaLabel="Área" dropUp />
-                </div>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                <div>
-                  <label htmlFor="event-location" className="modal-label">LOCAL EXATO</label>
-                  <input id="event-location" type="text" maxLength={250} value={local} onChange={(e) => setLocal(e.target.value)} placeholder="Ex: Auditório, S9, MOCAP..." className="custom-input" />
-                </div>
-                <div>
-                  <span className="modal-label">VISIBILIDADE *</span>
-                  <CustomSelect
-                    options={visibilidadeOptions}
-                    value={visibilidade}
-                    onChange={setVisibilidade}
-                    placeholder="Selecione..."
-                    ariaLabel="Visibilidade"
-                    allowClear={!eventoEmEdicao}
-                    disabled={Boolean(eventoEmEdicao)}
-                    dropUp
-                  />
-                </div>
-              </div>
-              {visibilidade === 'Sugestão' && <p id="suggestion-help" className="management-muted">Seu evento será analisado por professores e administradores antes da publicação. Você receberá a confirmação e o resultado pelo sino de notificações.</p>}
-              <div>
-                <label htmlFor="event-url" className="modal-label">LINK EXTERNO</label>
-                <input id="event-url" type="url" maxLength={2000} value={linkExterno} onChange={(e) => setLinkExterno(e.target.value)} placeholder="Ex: https://sigaa.unb.br/..." className="custom-input" />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '1rem' }}>
-                <button type="button" disabled={savingEvent} onClick={() => { setIsModalOpen(false); resetModal(); }} style={{ padding: '12px 20px', borderRadius: '16px', background: 'transparent', color: textMuted, border: `1px solid ${borderColor}`, cursor: 'pointer', fontWeight: 600 }}>
-                  Cancelar
-                </button>
-                <button type="submit" disabled={savingEvent} style={{ padding: '12px 24px', borderRadius: '16px', background: 'rgba(0, 95, 210, 1)', color: '#fff', border: 'none', cursor: 'pointer', fontWeight: 600, boxShadow: '0 4px 15px rgba(0, 139, 255, 0.3)' }}>
-                  {savingEvent ? 'Enviando…' : eventoEmEdicao ? 'Salvar alterações' : visibilidade === 'Sugestão' ? 'Enviar sugestão' : 'Salvar Evento'}
-                </button>
-              </div>
-            </form>
-        </Modal>
-      )}
-      {eventoParaRemover && (
-        <Modal
-          title={eventoParaRemover.salvoNaAgenda ? 'Remover dos meus eventos' : 'Confirmar exclusão'}
-          busy={removendoEvento}
-          onClose={() => { if (!removendoEvento) setEventoParaRemover(null); }}
-        >
-          <p className="dialog-event-title">{eventoParaRemover.titulo}</p>
-          <p className="management-muted" style={{ marginBottom: '16px' }}>
-            {visaoEventos === 'MEUS' && eventoParaRemover.salvoNaAgenda
-              ? 'Este evento público deixará de aparecer na sua agenda pessoal, mas continuará disponível no catálogo público.'
-              : visaoEventos === 'MEUS'
-                ? 'Este compromisso particular será excluído permanentemente da sua agenda.'
-                : 'Este evento público será excluído permanentemente do catálogo para toda a comunidade.'}
-          </p>
-          <footer className="dialog-actions">
-            <button
-              type="button"
-              className="manage-button"
-              disabled={removendoEvento}
-              onClick={() => setEventoParaRemover(null)}
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              className="manage-button primary"
-              disabled={removendoEvento}
-              onClick={handleConfirmarRemocao}
-            >
-              {removendoEvento
-                ? 'Processando…'
-                : eventoParaRemover.salvoNaAgenda
-                  ? 'Remover da agenda'
-                  : 'Confirmar exclusão'}
-            </button>
-          </footer>
-        </Modal>
-      )}
+      <EventFormModal
+        isOpen={isModalOpen}
+        eventoEmEdicao={eventoEmEdicao}
+        editingPublic={editingPublic}
+        savingEvent={savingEvent}
+        erroEventos={erroEventos}
+        titulo={titulo}
+        setTitulo={setTitulo}
+        descricao={descricao}
+        setDescricao={setDescricao}
+        diaInteiro={diaInteiro}
+        onToggleAllDay={(checked) => {
+          setDiaInteiro(checked);
+          if (checked) {
+            setHorario('');
+            setHorarioFim('');
+          }
+        }}
+        data={data}
+        setData={setData}
+        horario={horario}
+        setHorario={setHorario}
+        dataFim={dataFim}
+        setDataFim={setDataFim}
+        horarioFim={horarioFim}
+        setHorarioFim={setHorarioFim}
+        campiOptions={campiOptions}
+        campus={campus}
+        setCampus={setCampus}
+        areasOptions={areasOptions}
+        area={area}
+        setArea={setArea}
+        local={local}
+        setLocal={setLocal}
+        visibilidadeOptions={visibilidadeOptions}
+        visibilidade={visibilidade}
+        setVisibilidade={setVisibilidade}
+        linkExterno={linkExterno}
+        setLinkExterno={setLinkExterno}
+        textMuted={textMuted}
+        borderColor={borderColor}
+        onClose={() => { setIsModalOpen(false); resetModal(); }}
+        onSubmit={handleAdicionarEvento}
+      />
+      <RemoveEventModal
+        eventoParaRemover={eventoParaRemover}
+        removendoEvento={removendoEvento}
+        visaoEventos={visaoEventos}
+        onCancel={() => setEventoParaRemover(null)}
+        onConfirm={handleConfirmarRemocao}
+      />
     </div>
   );
 }

@@ -198,9 +198,11 @@ def test_authenticated_upload_private_download_processing_and_review(local_http,
     upload_ms = round((time.monotonic()-started)*1000)
     assert response.status_code == 202
     body = response.json()
-    assert body["status"] == "pendente" and body["userId"] == ctx.users["owner"]
+    assert body["status"] == "pendente"
+    assert body["userId"] == ctx.users["owner"]
     sid = body["id"]
-    assert body["filePath"] is None and body["authorizationRequired"]
+    assert body["filePath"] is None
+    assert body["authorizationRequired"]
     preview = client.get(f"/api/v1/syllabus/{sid}/text", headers=ctx.headers("owner"))
     assert preview.status_code == 200
     assert preview.headers["cache-control"] == "no-store"
@@ -237,10 +239,12 @@ def test_authenticated_upload_private_download_processing_and_review(local_http,
     candidates_url = ctx.url+"/rest/v1/avaliacoes"
     params = {"plano_id":"eq."+sid,"select":"id,titulo,status,versao_id","order":"ordem"}
     own = httpx.get(candidates_url,params=params,headers=ctx.headers("owner"),timeout=15)
-    assert own.status_code == 200 and len(own.json()) == 2
+    assert own.status_code == 200
+    assert len(own.json()) == 2
     for role in ("other","professor","admin"):
         hidden = httpx.get(candidates_url,params=params,headers=ctx.headers(role),timeout=15)
-        assert hidden.status_code == 200 and hidden.json() == []
+        assert hidden.status_code == 200
+        assert hidden.json() == []
     first,second = own.json()
     payload = {"p_plano_id":sid,"p_itens":[
         {"candidato_id":first["id"],"acao":"confirmar","titulo":"Prova revisada HTTP","data_hora":"2026-11-10T14:00:00-03:00"},
@@ -249,10 +253,12 @@ def test_authenticated_upload_private_download_processing_and_review(local_http,
     confirmed = httpx.post(rpc,json=payload,headers=ctx.headers("owner"),timeout=15)
     assert confirmed.status_code == 200
     repeated = httpx.post(rpc,json=payload,headers=ctx.headers("owner"),timeout=15)
-    assert repeated.status_code == 200 and repeated.json() == confirmed.json()
+    assert repeated.status_code == 200
+    assert repeated.json() == confirmed.json()
     with ctx.sessions() as session:
         events = session.scalars(select(PersonalEvent).where(PersonalEvent.user_id == ctx.users["owner"])).all()
-        assert len(events) == 1 and events[0].title == "Prova revisada HTTP"
+        assert len(events) == 1
+        assert events[0].title == "Prova revisada HTTP"
     # Somente métricas; nenhum token, corpo do PDF ou retorno bruto da IA.
     ctx.result = {"case":"upload_processing_review","provider":provider_kind,
                   "upload_bytes":len(pdf),

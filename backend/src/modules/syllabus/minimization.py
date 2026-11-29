@@ -42,7 +42,7 @@ FORMATTED_PHONE = rf"(?:(?:\+55{PHONE_SEPARATOR}?)?{DDD}{PHONE_SEPARATOR}?{PHONE
 LABELED_PHONE = rf"(?:\+?55{PHONE_SEPARATOR}?)?(?:{DDD}{PHONE_SEPARATOR}?)?9?\d{{4}}{PHONE_SEPARATOR}?\d{{4}}"
 CPF_FORMATTED = r"\d{3}\.\d{3}\.\d{3}-\d{2}"
 CPF_VALUE = rf"(?:{CPF_FORMATTED}|\d{{3}}{SPACE}+\d{{3}}{SPACE}+\d{{3}}{SPACE}+\d{{2}}|\d{{11}})"
-BARE_CPF = re.compile(r"(?<![\w/])[0-9]{11}(?!\w|[./-]\d)")
+BARE_CPF = re.compile(r"(?<![\w/])\d{11}(?!\w|[./-]\d)")
 ACADEMIC_NUMBER_LABEL = re.compile(
     rf"\b(?:c[oó]digo(?:{SPACE}+(?:d[aeo]{SPACE}+)?(?:disciplina|turma))?|turma|disciplina)"
     rf"{SPACE}*(?:[:=]{SPACE}*)?$", re.I,
@@ -124,25 +124,34 @@ def _valid_cpf(number: str) -> bool:
     return True
 
 
-def minimize_with_count(text: str) -> tuple[str, int]:
-    # Encontre os trechos no original, sem reconhecer partes das próprias máscaras.
+def _collect_spans(text: str) -> list[tuple[int, int, str]]:
     spans = []
     for pattern, placeholder in RULES:
+        group = "value" if "value" in pattern.groupindex else 0
         for match in pattern.finditer(text):
-            start, end = match.span("value" if "value" in pattern.groupindex else 0)
+            start, end = match.span(group)
             spans.append((start, end, placeholder))
     for match in BARE_CPF.finditer(text):
         start, end = match.span()
         if _valid_cpf(match[0]) and not ACADEMIC_NUMBER_LABEL.search(text, max(0, start - 64), start):
             spans.append((start, end, IDENTIFIER))
+    return spans
 
-    selected = []
+
+def _merge_overlapping_spans(spans: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
+    selected: list[tuple[int, int, str]] = []
     for start, end, placeholder in sorted(spans, key=lambda span: (span[0], -span[1])):
         if selected and start < selected[-1][1]:
             first, last, mask = selected[-1]
             selected[-1] = (first, max(last, end), mask)
         else:
             selected.append((start, end, placeholder))
+    return selected
+
+
+def minimize_with_count(text: str) -> tuple[str, int]:
+    # Encontre os trechos no original, sem reconhecer partes das próprias máscaras.
+    selected = _merge_overlapping_spans(_collect_spans(text))
 
     pieces = []
     cursor = 0

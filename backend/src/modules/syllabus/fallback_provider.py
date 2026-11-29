@@ -48,23 +48,27 @@ class OpenAICompatibleFallbackProvider:
         }
         started = time.monotonic()
         try:
-            with httpx.Client(timeout=self.timeout, follow_redirects=False, transport=self.transport) as client:
-                with client.stream("POST", self.endpoint,
-                                   headers={"Authorization": f"Bearer {self.api_key}",
-                                            "Content-Type": "application/json"},
-                                   content=json.dumps(payload, ensure_ascii=False).encode()) as response:
-                    if response.status_code != 200:
-                        status = response.status_code
-                        raise ProcessingError("falha_ia", retryable=status == 429 or status >= 500,
-                                              rate_limited=status == 429,
-                                              reason=f"fallback_http_{status}")
-                    body = bytearray()
-                    for chunk in response.iter_bytes():
-                        body.extend(chunk)
-                        if len(body) > 256000:
-                            raise ProcessingError("falha_ia", reason="fallback_response_too_large")
-                        if time.monotonic() - started > self.timeout:
-                            raise ProcessingError("tempo_esgotado", retryable=True, reason="fallback_timeout")
+            with (
+                httpx.Client(timeout=self.timeout, follow_redirects=False, transport=self.transport) as client,
+                client.stream(
+                    "POST",
+                    self.endpoint,
+                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                    content=json.dumps(payload, ensure_ascii=False).encode(),
+                ) as response,
+            ):
+                if response.status_code != 200:
+                    status = response.status_code
+                    raise ProcessingError("falha_ia", retryable=status == 429 or status >= 500,
+                                          rate_limited=status == 429,
+                                          reason=f"fallback_http_{status}")
+                body = bytearray()
+                for chunk in response.iter_bytes():
+                    body.extend(chunk)
+                    if len(body) > 256000:
+                        raise ProcessingError("falha_ia", reason="fallback_response_too_large")
+                    if time.monotonic() - started > self.timeout:
+                        raise ProcessingError("tempo_esgotado", retryable=True, reason="fallback_timeout")
             data = json.loads(body)
             content = data["choices"][0]["message"]["content"]
             if not isinstance(content, str) or not content:
@@ -99,6 +103,37 @@ class FallbackRoutingProvider:
     def set_validation_context(self, **context):
         self.validation_context = context
 
+    def _should_use_fallback(self, primary_error: ProcessingError) -> bool:
+        return (
+            self.fallback is not None
+            and primary_error.reason not in ("missing_key_or_terms", "missing_terms", "payload_too_large")
+            and primary_error.code in ("falha_ia", "tempo_esgotado")
+        )
+
+    def _run_fallback(self, pages, primary_error: ProcessingError):
+        if self.deadline is not None:
+            remaining = self.deadline - time.monotonic()
+            if remaining < 2:
+                raise ProcessingError("tempo_esgotado", retryable=True, reason="fallback_budget_exhausted") from None
+            self.fallback.timeout = min(self.fallback.timeout, remaining)
+        self.primary_error_reason = primary_error.reason if re.fullmatch(
+            r"[a-z0-9_]{1,40}", primary_error.reason or ""
+        ) else "remote_failure"
+        try:
+            result = self.fallback.extract(pages)
+            validate_candidates(result, pages, **self.validation_context)
+            self.provider_name = getattr(self.fallback, "provider_name", "fallback")
+            self.model_name = getattr(self.fallback, "model_name", "")
+            self.fallback_used = True
+            return result
+        except ProcessingError as fallback_error:
+            raise ProcessingError(
+                fallback_error.code,
+                retryable=primary_error.retryable or fallback_error.retryable,
+                rate_limited=primary_error.rate_limited or fallback_error.rate_limited,
+                reason="fallback_" + (fallback_error.reason or "failed"),
+            ) from None
+
     def extract(self, pages):
         try:
             result = self.primary.extract(pages)
@@ -108,29 +143,6 @@ class FallbackRoutingProvider:
             self.fallback_used = False
             return result
         except ProcessingError as primary_error:
-            if self.fallback is None or primary_error.reason in (
-                "missing_key_or_terms", "missing_terms", "payload_too_large"
-            ) or primary_error.code not in ("falha_ia", "tempo_esgotado"):
+            if not self._should_use_fallback(primary_error):
                 raise
-            if self.deadline is not None:
-                remaining = self.deadline - time.monotonic()
-                if remaining < 2:
-                    raise ProcessingError("tempo_esgotado", retryable=True, reason="fallback_budget_exhausted") from None
-                self.fallback.timeout = min(self.fallback.timeout, remaining)
-            self.primary_error_reason = primary_error.reason if re.fullmatch(
-                r"[a-z0-9_]{1,40}", primary_error.reason or ""
-            ) else "remote_failure"
-            try:
-                result = self.fallback.extract(pages)
-                validate_candidates(result, pages, **self.validation_context)
-                self.provider_name = getattr(self.fallback, "provider_name", "fallback")
-                self.model_name = getattr(self.fallback, "model_name", "")
-                self.fallback_used = True
-                return result
-            except ProcessingError as fallback_error:
-                raise ProcessingError(
-                    fallback_error.code,
-                    retryable=primary_error.retryable or fallback_error.retryable,
-                    rate_limited=primary_error.rate_limited or fallback_error.rate_limited,
-                    reason="fallback_" + (fallback_error.reason or "failed"),
-                ) from None
+            return self._run_fallback(pages, primary_error)

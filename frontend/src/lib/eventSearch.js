@@ -51,5 +51,6 @@ export function searchIndexedEvents(index, query) {
     matches.push({ event, score });
   }
 
-  return matches.sort((a, b) => b.score - a.score).map(match => match.event);
+  matches.sort((a, b) => b.score - a.score);
+  return matches.map(match => match.event);
 }

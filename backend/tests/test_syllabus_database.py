@@ -56,10 +56,14 @@ def review(conn, sid, items):
                         {"plan":sid,"items":json.dumps(items)}).scalar_one()
 
 
+def _run_in_savepoint(conn, operation):
+    with conn.begin_nested():
+        operation()
+
+
 def reject(conn, operation, state):
     with pytest.raises(DBAPIError) as caught:
-        with conn.begin_nested():
-            operation()
+        _run_in_savepoint(conn, operation)
     assert caught.value.orig.sqlstate == state
 
 
@@ -125,12 +129,14 @@ def test_review_partial_atomic_idempotent_and_deleted_event_not_recreated(databa
     items = [selection(first), {"candidato_id":second,"acao":"descartar"}]
     result = review(conn,sid,items)
     eid = result["itens"][0]["evento_pessoal_id"]
-    assert eid and result["itens"][1]["evento_pessoal_id"] is None
+    assert eid
+    assert result["itens"][1]["evento_pessoal_id"] is None
     assert review(conn,sid,items) == result
     assert conn.execute(text("select status from public.avaliacoes where id=:id"), {"id":third}).scalar() == 'pendente'
     assert conn.execute(text("select count(*) from public.eventos_pessoais where user_id=:owner"), {"owner":users["student"]}).scalar() == 1
     event = conn.execute(text("select titulo,data_hora from public.eventos_pessoais where id=:id"), {"id":eid}).one()
-    assert event[0] == 'Prova revisada' and event[1].hour == 17
+    assert event[0] == 'Prova revisada'
+    assert event[1].hour == 17
     conn.execute(text("update public.eventos_pessoais set titulo='Edicao posterior' where id=:id"), {"id":eid})
     review(conn,sid,items)
     assert conn.execute(text("select titulo from public.eventos_pessoais where id=:id"), {"id":eid}).scalar() == 'Edicao posterior'
@@ -218,7 +224,8 @@ def test_concurrent_confirmation_returns_one_event(committed_plan):
             return review(conn,sid,[selection(cid)])["itens"][0]["evento_pessoal_id"]
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _:confirm(),range(2)))
-    assert results[0] == results[1] and results[0] is not None
+    assert results[0] == results[1]
+    assert results[0] is not None
     with engine.connect() as conn:
         assert conn.execute(text('select count(*) from public.eventos_pessoais where user_id=:id'),{'id':owner}).scalar() == 1
 
@@ -258,11 +265,13 @@ def test_postgres_worker_skips_locked_job_and_recovers_expired_lease(committed_p
         lease_second = worker.claim()
         assert str(lease_second.id) == second
     lease_first = worker.claim()
-    assert str(lease_first.id) == sid and lease_first.execution == 2
+    assert str(lease_first.id) == sid
+    assert lease_first.execution == 2
     with engine.begin() as conn:
         conn.execute(text("update public.planos_ensino set processamento_iniciado_em=now()-interval '120 seconds' where id=:id"),{'id':sid})
     recovered = worker.claim()
-    assert recovered.id == lease_first.id and recovered.execution == 3
+    assert recovered.id == lease_first.id
+    assert recovered.execution == 3
     assert recovered.token != lease_first.token
     worker.fail(lease_first,ProcessingError('erro_interno'),1)
     with engine.connect() as conn:
@@ -293,10 +302,12 @@ def test_worker_postgres_constraints_and_candidate_array(database):
     assert worker.run_once()
     with sessions() as db:
         plan = db.get(Syllabus, sid)
-        assert plan.status == "concluido" and plan.extracted_events_count == 1
+        assert plan.status == "concluido"
+        assert plan.extracted_events_count == 1
         candidate = db.scalar(select(AssessmentCandidate).where(AssessmentCandidate.plano_id == sid))
         assert candidate.campos_ambiguos == ["data"]
-        assert candidate.version_id is not None and candidate.status == "pendente"
+        assert candidate.version_id is not None
+        assert candidate.status == "pendente"
 
 
 @pytest.mark.parametrize(

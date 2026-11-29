@@ -73,7 +73,10 @@ function createIdempotencyKey() {
   if (globalThis.crypto?.randomUUID) {
     return globalThis.crypto.randomUUID();
   }
-  return `export-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const bytes = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `export-${Date.now()}-${hex}`;
 }
 
 export default function GoogleCalendarConnection({ events, callbackResult, onCloseCallback, mobileTriggerTarget }) {
@@ -101,7 +104,9 @@ export default function GoogleCalendarConnection({ events, callbackResult, onClo
     try {
       const result = await request(`${ROOT}/authorization`, { auth: true, method: 'POST' });
       const url = new URL(result.authorization_url);
-      if (url.origin !== 'https://accounts.google.com') throw new Error();
+      if (url.origin !== 'https://accounts.google.com') {
+        throw new Error('URL de autorização do Google inválida.');
+      }
       window.location.assign(url);
     } catch (err) {
       setError(err.status ? err.message : 'Não foi possível conectar ao Google Agenda.');
@@ -196,6 +201,51 @@ export default function GoogleCalendarConnection({ events, callbackResult, onClo
         </Modal>
       )}
     </>
+  );
+}
+
+function ExportGoogleButtonSection({
+  canExportGoogle, pending, chosenCount, recoveryNeeded, connection, connectionError, onOpenRecovery, connecting, onConnect, reconnectNeeded,
+}) {
+  if (canExportGoogle) {
+    return (
+      <button type="submit" className="manage-button primary" disabled={pending || !chosenCount || chosenCount > MAX_EVENTS}>
+        <img src="/google-calendar-2026.svg" alt="" width="22" height="22" />
+        {pending ? 'Exportando…' : 'Exportar eventos selecionados'}
+      </button>
+    );
+  }
+  if (recoveryNeeded || connection?.recovery_required) {
+    return <button type="button" className="manage-button" onClick={onOpenRecovery}>Recuperar agenda do Google</button>;
+  }
+  if (connection || connectionError) {
+    let connectLabel = reconnectNeeded ? 'Reconectar ao Google Agenda' : 'Conectar ao Google Agenda';
+    if (connecting) connectLabel = 'Conectando…';
+    return (
+      <button type="button" className="manage-button" disabled={connecting} onClick={onConnect}>
+        <img src="/google-calendar-2026.svg" alt="" width="22" height="22" />
+        {connectLabel}
+      </button>
+    );
+  }
+  return <output className="management-muted">Verificando conexão com o Google Agenda…</output>;
+}
+
+function buildExportSuccessMessage(exported, updatedCount) {
+  const baseMsg = exported === 1
+    ? '1 evento disponível no Google Agenda.'
+    : `${exported} eventos disponíveis no Google Agenda.`;
+  if (!updatedCount) return baseMsg;
+  const updatedText = updatedCount === 1 ? '1 atualizado' : `${updatedCount} atualizados`;
+  return `${baseMsg} (${updatedText})`;
+}
+
+function validateExportResponse(results, chosen) {
+  if (!Array.isArray(results) || results.length !== chosen.length) return false;
+  const expected = new Set(chosen.map(keyOf));
+  return !results.some(
+    item => !expected.delete(`${item?.kind}:${item?.id}`)
+      || !['failed', 'exported', 'updated', 'already_exported'].includes(item.status),
   );
 }
 
@@ -360,10 +410,7 @@ function ExportDialog({ events, onClose, connection, connectionError, actionErro
         headers: { 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify(payload),
       });
-      if (!Array.isArray(results) || results.length !== chosen.length) throw new Error();
-      const expected = new Set(chosen.map(keyOf));
-      if (results.some(item => !expected.delete(`${item?.kind}:${item?.id}`)
-          || !['failed', 'exported', 'updated', 'already_exported'].includes(item.status))) throw new Error();
+      if (!validateExportResponse(results, chosen)) throw new Error('Resposta inválida da exportação.');
 
       const nextStatuses = {};
       for (const item of results) {
@@ -377,14 +424,7 @@ function ExportDialog({ events, onClose, connection, connectionError, actionErro
       const updatedCount = results.filter(item => item.status === 'updated').length;
       setSelection(failed.map(item => `${item.kind}:${item.id}`));
 
-      if (exported) {
-        const baseMsg = exported === 1
-          ? '1 evento disponível no Google Agenda.'
-          : `${exported} eventos disponíveis no Google Agenda.`;
-        setSuccess(updatedCount > 0
-          ? `${baseMsg} (${updatedCount === 1 ? '1 atualizado' : `${updatedCount} atualizados`})`
-          : baseMsg);
-      }
+      if (exported) setSuccess(buildExportSuccessMessage(exported, updatedCount));
       if (failed.length) {
         retryKeyRef.current = idempotencyKey;
         setError('Alguns eventos não foram exportados. Tente novamente com os itens selecionados.');
@@ -393,38 +433,42 @@ function ExportDialog({ events, onClose, connection, connectionError, actionErro
         approvedOverwriteRef.current = false;
       }
     } catch (err) {
-      setError(err.status ? err.message : 'Não foi possível exportar. Verifique sua conexão e tente novamente.');
-      let requiresAction = false;
-      if (err.status === 409 || err.status === 503) {
-        const latest = await onFailure();
-        if (latest?.recovery_required) {
-          setRecoveryNeeded(true);
-          requiresAction = true;
-        } else if (latest && !latest.connected) {
-          setReconnectNeeded(true);
-          requiresAction = true;
-        }
-      }
-      if (requiresAction) {
-        retryKeyRef.current = null;
-        setItemStatuses(current => {
-          const next = { ...current };
-          for (const item of chosen) {
-            if (next[keyOf(item)] === 'pending') delete next[keyOf(item)];
-          }
-          return next;
-        });
-      } else {
-        const failedMap = {};
-        for (const item of chosen) {
-          failedMap[keyOf(item)] = 'failed';
-        }
-        setItemStatuses(current => ({ ...current, ...failedMap }));
-      }
+      await handleExportFailure(err);
     } finally {
       busy.current = false;
       setPending(false);
     }
+  }
+
+  async function handleExportFailure(err) {
+    setError(err.status ? err.message : 'Não foi possível exportar. Verifique sua conexão e tente novamente.');
+    let requiresAction = false;
+    if (err.status === 409 || err.status === 503) {
+      const latest = await onFailure();
+      if (latest?.recovery_required) {
+        setRecoveryNeeded(true);
+        requiresAction = true;
+      } else if (latest && !latest.connected) {
+        setReconnectNeeded(true);
+        requiresAction = true;
+      }
+    }
+    if (requiresAction) {
+      retryKeyRef.current = null;
+      setItemStatuses(current => {
+        const next = { ...current };
+        for (const item of chosen) {
+          if (next[keyOf(item)] === 'pending') delete next[keyOf(item)];
+        }
+        return next;
+      });
+      return;
+    }
+    const failedMap = {};
+    for (const item of chosen) {
+      failedMap[keyOf(item)] = 'failed';
+    }
+    setItemStatuses(current => ({ ...current, ...failedMap }));
   }
 
   async function submit(event) {
@@ -450,7 +494,7 @@ function ExportDialog({ events, onClose, connection, connectionError, actionErro
           <GoogleCalendarDeletionInstructions />
         </>}
 
-        <div className="google-calendar-period-filter" role="group" aria-label="Filtrar período para exportação">
+        <fieldset className="google-calendar-period-filter" aria-label="Filtrar período para exportação">
           <label className="google-calendar-period-field">
             <span>De</span>
             <input
@@ -492,7 +536,7 @@ function ExportDialog({ events, onClose, connection, connectionError, actionErro
               </button>
             )}
           </div>
-        </div>
+        </fieldset>
 
         {canExportGoogle && <label className="google-calendar-option-toggle">
           <input
@@ -532,6 +576,7 @@ function ExportDialog({ events, onClose, connection, connectionError, actionErro
                 <label key={key}>
                   <input type="checkbox" checked={checked}
                     disabled={!checked && chosen.length >= selectionLimit} onChange={() => toggle(key)} />
+                  <span className="sr-only">Selecionar evento </span>
                   <span className="google-calendar-event-info">
                     <span className="google-calendar-event-header">
                       <strong>{event.titulo}</strong>
@@ -559,7 +604,7 @@ function ExportDialog({ events, onClose, connection, connectionError, actionErro
         </fieldset>
 
         {confirmingOverwrite && (
-          <div className="google-calendar-overwrite-confirm" role="region" aria-label="Confirmação de atualização">
+          <section className="google-calendar-overwrite-confirm" aria-label="Confirmação de atualização">
             <p>
               <strong>Confirmar atualização de eventos já exportados?</strong> Os campos geridos pelo Agenda UnB
               (título, datas, local e descrição selecionada) serão atualizados na agenda <strong>Agenda UnB</strong>.
@@ -583,7 +628,7 @@ function ExportDialog({ events, onClose, connection, connectionError, actionErro
                 Confirmar atualização e exportar
               </button>
             </div>
-          </div>
+          </section>
         )}
 
         <Feedback error={error || actionError || connectionError} />
@@ -609,23 +654,22 @@ function ExportDialog({ events, onClose, connection, connectionError, actionErro
             <p className="google-calendar-compatible management-muted">
               <img src="/apple-calendar.png" alt="Calendário Apple" width="18" height="18" title="Calendário Apple" />
               <img src="/outlook-calendar.png" alt="Outlook" width="18" height="18" title="Outlook" />
-              <img src="/google-calendar-2026.svg" alt="Google Agenda" width="18" height="18" title="Google Agenda" />
+              <img src="/google-calendar-2026.svg" alt="Google Agenda" width="18" height="18" title="Google Agenda" />{' '}
               Importação manual
             </p>
           </div>
-          {canExportGoogle ? (
-            <button type="submit" className="manage-button primary" disabled={pending || !chosen.length || chosen.length > MAX_EVENTS}>
-              <img src="/google-calendar-2026.svg" alt="" width="22" height="22" />
-              {pending ? 'Exportando…' : 'Exportar eventos selecionados'}
-            </button>
-          ) : (recoveryNeeded || connection?.recovery_required) ? (
-            <button type="button" className="manage-button" onClick={onOpenRecovery}>Recuperar agenda do Google</button>
-          ) : (connection || connectionError) ? (
-            <button type="button" className="manage-button" disabled={connecting} onClick={onConnect}>
-              <img src="/google-calendar-2026.svg" alt="" width="22" height="22" />
-              {connecting ? 'Conectando…' : reconnectNeeded ? 'Reconectar ao Google Agenda' : 'Conectar ao Google Agenda'}
-            </button>
-          ) : <p className="management-muted" role="status">Verificando conexão com o Google Agenda…</p>}
+          <ExportGoogleButtonSection
+            canExportGoogle={canExportGoogle}
+            pending={pending}
+            chosenCount={chosen.length}
+            recoveryNeeded={recoveryNeeded}
+            connection={connection}
+            connectionError={connectionError}
+            onOpenRecovery={onOpenRecovery}
+            connecting={connecting}
+            onConnect={onConnect}
+            reconnectNeeded={reconnectNeeded}
+          />
         </div>
       </form>
     </Modal>

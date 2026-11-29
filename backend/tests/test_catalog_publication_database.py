@@ -47,13 +47,15 @@ def test_atomic_publication_identity_adoption_removal_and_failure():
             source.source_id = int(uuid4().hex[:10], 16)
             second = synchronize(conn, ['2026.2'], source)
             row = conn.execute(text('select id,origem_id,publicacao_id from public.ofertas_turma where id=:id'), {'id': oid}).one()
-            assert str(row.publicacao_id) == second['id'] and row.origem_id == str(source.source_id)
+            assert str(row.publicacao_id) == second['id']
+            assert row.origem_id == str(source.source_id)
             conn.commit()
             source.fail = True
             with pytest.raises(CatalogError): synchronize(conn, ['2026.2'], source)
             assert str(conn.scalar(text('select publicacao_id from public.ofertas_turma where id=:id'), {'id': oid})) == second['id']
             state = conn.scalar(text('select public.estado_catalogo()'))
-            assert state['tem_cache'] and state['desatualizado']
+            assert state['tem_cache']
+            assert state['desatualizado']
             conn.commit()
             source.fail, source.empty = False, True
             empty = synchronize(conn, ['2026.2'], source)

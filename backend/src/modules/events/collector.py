@@ -29,7 +29,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 SOURCE = "agenda_unb_noticias"
-BASE_URL = "https://noticias.unb.br"
+SOURCE_HOST = "noticias.unb.br"
+BASE_URL = f"https://{SOURCE_HOST}"
 LIST_PATH = "/component/agenda/agendas"
 DETAIL_PATH = "/component/agenda/agenda/"
 LOCK_KEY = 708073
@@ -126,6 +127,31 @@ class ListingEvent:
     category: str
 
 
+def _parse_listing_event(item) -> ListingEvent | None:
+    title_link = None
+    for heading in item.find_all("h4", "itemtitle-agenda"):
+        title_link = heading.first("a")
+        if title_link is not None:
+            break
+    if title_link is None:
+        return None
+    parsed_href = urlsplit((title_link.attrs.get("href") or "").strip())
+    if parsed_href.hostname and parsed_href.hostname.lower() != SOURCE_HOST:
+        return None
+    match = re.fullmatch(r"/component/agenda/agenda/(\d+)/?", parsed_href.path)
+    title = title_link.text()
+    if not match or len(title) < 3:
+        raise CollectionError("item_listagem_invalido")
+    category = (item.first("span", "cattitle-agenda") or _Node("span", [])).text()
+    source_id = match.group(1)
+    return ListingEvent(
+        source_id=source_id,
+        source_url=f"{BASE_URL}{DETAIL_PATH}{source_id}",
+        title=title[:200],
+        category=category,
+    )
+
+
 def parse_listing_page(source: str) -> tuple[list[ListingEvent], set[int]]:
     """Extrai itens e offsets da paginação da marcação Joomla observada."""
     root = _parse_html(source)
@@ -135,38 +161,17 @@ def parse_listing_page(source: str) -> tuple[list[ListingEvent], set[int]]:
 
     events: list[ListingEvent] = []
     for item in listing.find_all("div", "item"):
-        title_link = None
-        for heading in item.find_all("h4", "itemtitle-agenda"):
-            title_link = heading.first("a")
-            if title_link is not None:
-                break
-        if title_link is None:
-            continue
-        parsed_href = urlsplit((title_link.attrs.get("href") or "").strip())
-        if parsed_href.hostname and parsed_href.hostname.lower() != "noticias.unb.br":
-            continue
-        path = parsed_href.path
-        match = re.fullmatch(r"/component/agenda/agenda/(\d+)/?", path)
-        title = title_link.text()
-        if not match or len(title) < 3:
-            raise CollectionError("item_listagem_invalido")
-        category = (item.first("span", "cattitle-agenda") or _Node("span", [])).text()
-        source_id = match.group(1)
-        events.append(ListingEvent(
-            source_id=source_id,
-            source_url=f"{BASE_URL}{DETAIL_PATH}{source_id}",
-            title=title[:200],
-            category=category,
-        ))
+        parsed_event = _parse_listing_event(item)
+        if parsed_event is not None:
+            events.append(parsed_event)
 
     starts: set[int] = set()
     for link in root.find_all("a"):
         href = link.attrs.get("href") or ""
         parsed = urlsplit(urljoin(BASE_URL, href))
-        if parsed.hostname != "noticias.unb.br" or parsed.path != LIST_PATH:
+        if parsed.hostname != SOURCE_HOST or parsed.path != LIST_PATH:
             continue
-        query = parse_qs(parsed.query)
-        raw = query.get("start", [None])[0]
+        raw = parse_qs(parsed.query).get("start", [None])[0]
         if raw and raw.isdigit():
             starts.add(int(raw))
     return events, starts
@@ -286,6 +291,16 @@ def calculate_title_similarity(title1: str, title2: str) -> float:
     return base_score
 
 
+def _has_distinct_numbers(candidate_title: str, existing_title: str) -> bool:
+    nums1 = re.findall(r"\b\d+\b", candidate_title)
+    nums2 = re.findall(r"\b\d+\b", existing_title)
+    if not (nums1 and nums2 and nums1 != nums2):
+        return False
+    diff_nums1 = [n for n in nums1 if n not in nums2]
+    diff_nums2 = [n for n in nums2 if n not in nums1]
+    return bool(diff_nums1 and diff_nums2)
+
+
 def check_potential_duplicate(
     candidate_title: str,
     candidate_date: date | None,
@@ -306,29 +321,18 @@ def check_potential_duplicate(
         return False, None
 
     date_diff = abs((candidate_date - existing_date).days)
-    if date_diff > 2:
+    if date_diff > 2 or _has_distinct_numbers(candidate_title, existing_title):
         return False, None
 
-    nums1 = re.findall(r"\b\d+\b", candidate_title)
-    nums2 = re.findall(r"\b\d+\b", existing_title)
-    if nums1 and nums2 and nums1 != nums2:
-        diff_nums1 = [n for n in nums1 if n not in nums2]
-        diff_nums2 = [n for n in nums2 if n not in nums1]
-        if diff_nums1 and diff_nums2:
-            return False, None
-
     similarity = calculate_title_similarity(candidate_title, existing_title)
-
-    if date_diff == 0:
-        if similarity >= 0.80:
-            return True, f"mesma_data_similaridade_{similarity:.2f}"
-    elif date_diff == 1:
-        if similarity >= 0.85:
-            return True, f"data_proxima_1_dia_similaridade_{similarity:.2f}"
-    elif date_diff == 2:
-        if similarity >= 0.92:
-            return True, f"data_proxima_2_dias_similaridade_{similarity:.2f}"
-
+    thresholds = {
+        0: (0.80, "mesma_data"),
+        1: (0.85, "data_proxima_1_dia"),
+        2: (0.92, "data_proxima_2_dias"),
+    }
+    threshold, prefix = thresholds[date_diff]
+    if similarity >= threshold:
+        return True, f"{prefix}_similaridade_{similarity:.2f}"
     return False, None
 
 
@@ -385,10 +389,29 @@ def find_existing_duplicate(
     return None
 
 
+def _split_long_block(block: str) -> list[str]:
+    if len(block) <= 500 or block.startswith(("**", "- ")):
+        return [block]
+    # Alguns artigos usam um único <p> mesmo para várias frases longas.
+    sentences = re.split(r"(?<=[a-zà-ÿ]{4}[.!?]) (?=[A-ZÀ-Þ])", block)
+    paragraphs = []
+    paragraph = sentences[0]
+    for sentence in sentences[1:]:
+        if len(paragraph) >= 250:
+            paragraphs.append(paragraph)
+            paragraph = sentence
+        else:
+            paragraph += " " + sentence
+    paragraphs.append(paragraph)
+    return paragraphs
+
+
 def _formatted_description(description: _Node) -> str:
     """Traduz os blocos da fonte para o formato de texto da página de evento."""
-    blocks = []
-    fragments = []
+    blocks: list[str] = []
+    fragments: list[str] = []
+    block_tags = {"p", "div", "section", "ul", "ol", "li", "blockquote", "tr", "td", "th"}
+    heading_tags = {"h1", "h2", "h3", "h4", "h5", "h6"}
 
     def flush():
         line = " ".join("".join(fragments).split())
@@ -405,49 +428,61 @@ def _formatted_description(description: _Node) -> str:
         if node.tag in {"br", "hr"}:
             flush()
             return
-        heading = node.tag in {"h1", "h2", "h3", "h4", "h5", "h6"}
-        block = heading or node.tag in {"p", "div", "section", "ul", "ol", "li", "blockquote", "tr", "td", "th"}
-        if block:
+        is_heading = node.tag in heading_tags
+        is_block = is_heading or node.tag in block_tags
+        if is_block:
             flush()
         start = len(blocks)
         for child in node.children:
             visit(child)
-        if block:
+        if is_block:
             flush()
-        if heading and len(blocks) > start:
-            blocks[start:] = ["**" + " ".join(blocks[start:]) + "**"]
-        if node.tag == "li" and len(blocks) > start:
-            blocks[start] = "- " + blocks[start]
-        if node.tag in {"ul", "ol"} and len(blocks) > start:
-            blocks[start:] = ["\n".join(blocks[start:])]
+        _decorate_block_slice(blocks, start, node.tag, is_heading)
 
     visit(description)
     flush()
-    paragraphs = []
-    for block in blocks:
-        if len(block) <= 500 or block.startswith(("**", "- ")):
-            paragraphs.append(block)
-            continue
-        # Alguns artigos usam um único <p> mesmo para várias frases longas.
-        sentences = re.split(r"(?<=[a-zà-ÿ]{4}[.!?]) (?=[A-ZÀ-Þ])", block)
-        paragraph = sentences[0]
-        for sentence in sentences[1:]:
-            if len(paragraph) >= 250:
-                paragraphs.append(paragraph)
-                paragraph = sentence
-            else:
-                paragraph += " " + sentence
-        paragraphs.append(paragraph)
+    paragraphs = [p for block in blocks for p in _split_long_block(block)]
     return "\n\n".join(paragraphs)[:10000].rstrip()
+
+
+def _decorate_block_slice(blocks: list[str], start: int, tag: str, is_heading: bool) -> None:
+    if len(blocks) <= start:
+        return
+    if is_heading:
+        blocks[start:] = ["**" + " ".join(blocks[start:]) + "**"]
+    if tag == "li":
+        blocks[start] = "- " + blocks[start]
+    if tag in {"ul", "ol"}:
+        blocks[start:] = ["\n".join(blocks[start:])]
 
 
 def _external_link(description: _Node) -> str | None:
     for link in description.find_all("a"):
         href = urljoin(BASE_URL, link.attrs.get("href") or "")
         parsed = urlsplit(href)
-        if parsed.scheme in {"http", "https"} and parsed.hostname and parsed.hostname.lower() != "noticias.unb.br":
+        if parsed.scheme in {"http", "https"} and parsed.hostname and parsed.hostname.lower() != SOURCE_HOST:
             return href[:2048]
     return None
+
+
+def _build_event_dates_payload(payload: dict, starts_on, ends_on, starts_at, ends_at, is_all_day: bool) -> None:
+    if is_all_day and starts_on is not None:
+        payload["dia_inteiro"] = True
+        payload["data_inicio"] = starts_on.isoformat()
+        end_exclusive = (ends_on or starts_on) + timedelta(days=1)
+        payload["data_fim"] = end_exclusive.isoformat()
+        payload["ambiguo"] = False
+        return
+    if starts_on is None or starts_at is None:
+        return
+    start_local = datetime.combine(starts_on, starts_at, tzinfo=BRASILIA)
+    payload["inicio"] = start_local.isoformat()
+    if ends_on is not None and ends_at is not None:
+        end_local = datetime.combine(ends_on, ends_at, tzinfo=BRASILIA)
+        if end_local > start_local:
+            payload["fim"] = end_local.isoformat()
+        else:
+            payload["ambiguo"] = True
 
 
 def normalize_detail(source: str, listing_event: ListingEvent) -> dict:
@@ -467,10 +502,9 @@ def normalize_detail(source: str, listing_event: ListingEvent) -> dict:
     time_text = details.first("span", "hora").text() if details.first("span", "hora") else ""
     starts_on, ends_on = _parse_dates(date_text)
     is_all_day = _is_explicit_all_day(time_text, details)
-    if is_all_day:
-        starts_at, ends_at, time_ambiguous = None, None, False
-    else:
-        starts_at, ends_at, time_ambiguous = _parse_times(time_text)
+    starts_at, ends_at, time_ambiguous = (
+        (None, None, False) if is_all_day else _parse_times(time_text)
+    )
 
     payload: dict = {
         "fonte": SOURCE,
@@ -484,21 +518,7 @@ def normalize_detail(source: str, listing_event: ListingEvent) -> dict:
         "campus": _normalize_campus(location),
         "ambiguo": time_ambiguous or starts_on is None,
     }
-    if is_all_day and starts_on is not None:
-        payload["dia_inteiro"] = True
-        payload["data_inicio"] = starts_on.isoformat()
-        end_exclusive = (ends_on or starts_on) + timedelta(days=1)
-        payload["data_fim"] = end_exclusive.isoformat()
-        payload["ambiguo"] = False
-    elif starts_on is not None and starts_at is not None:
-        start_local = datetime.combine(starts_on, starts_at, tzinfo=BRASILIA)
-        payload["inicio"] = start_local.isoformat()
-        if ends_on is not None and ends_at is not None:
-            end_local = datetime.combine(ends_on, ends_at, tzinfo=BRASILIA)
-            if end_local > start_local:
-                payload["fim"] = end_local.isoformat()
-            else:
-                payload["ambiguo"] = True
+    _build_event_dates_payload(payload, starts_on, ends_on, starts_at, ends_at, is_all_day)
 
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     payload["hash"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -517,23 +537,38 @@ class AgendaUnBClient:
         self._robots_checked = False
         self._robots: RobotFileParser | None = None
 
+    def _fetch_once(self, path: str, params: dict | None, is_robots: bool) -> httpx.Response:
+        if self.last_request is not None:
+            self.sleep(max(0.0, MIN_REQUEST_INTERVAL_SECONDS - (self.clock() - self.last_request)))
+        self.last_request = self.clock()
+        with httpx.Client(
+            timeout=HTTP_TIMEOUT_SECONDS,
+            follow_redirects=False,
+            trust_env=False,
+            transport=self.transport,
+            headers={"User-Agent": USER_AGENT, "Accept": "text/plain" if is_robots else "text/html"},
+        ) as client:
+            return client.get(f"{BASE_URL}{path}", params=params)
+
+    @staticmethod
+    def _validate_response(response: httpx.Response, *, is_robots: bool) -> str:
+        if response.status_code != 200:
+            raise CollectionError(f"http_{response.status_code}")
+        if len(response.content) > MAX_HTML_BYTES:
+            raise CollectionError("resposta_muito_grande")
+        content_type = response.headers.get("content-type", "").lower()
+        expected_type = "text/plain" if is_robots else "text/html"
+        if expected_type not in content_type:
+            raise CollectionError("tipo_resposta_invalido")
+        return response.text
+
     def _get(self, path: str, params: dict | None = None) -> str:
         is_robots = path == "/robots.txt"
         if not is_robots and path != LIST_PATH and not re.fullmatch(r"/component/agenda/agenda/\d+", path):
             raise CollectionError("endpoint_proibido")
         for attempt in range(2):
-            if self.last_request is not None:
-                self.sleep(max(0.0, MIN_REQUEST_INTERVAL_SECONDS - (self.clock() - self.last_request)))
-            self.last_request = self.clock()
             try:
-                with httpx.Client(
-                    timeout=HTTP_TIMEOUT_SECONDS,
-                    follow_redirects=False,
-                    trust_env=False,
-                    transport=self.transport,
-                    headers={"User-Agent": USER_AGENT, "Accept": "text/plain" if is_robots else "text/html"},
-                ) as client:
-                    response = client.get(f"{BASE_URL}{path}", params=params)
+                response = self._fetch_once(path, params, is_robots)
             except (httpx.TimeoutException, httpx.TransportError):
                 if attempt == 0:
                     continue
@@ -541,14 +576,7 @@ class AgendaUnBClient:
             if response.status_code in RETRYABLE_STATUS and attempt == 0:
                 self.sleep(_retry_delay(response.headers.get("Retry-After")))
                 continue
-            if response.status_code != 200:
-                raise CollectionError(f"http_{response.status_code}")
-            if len(response.content) > MAX_HTML_BYTES:
-                raise CollectionError("resposta_muito_grande")
-            content_type = response.headers.get("content-type", "").lower()
-            if (is_robots and "text/plain" not in content_type) or (not is_robots and "text/html" not in content_type):
-                raise CollectionError("tipo_resposta_invalido")
-            return response.text
+            return self._validate_response(response, is_robots=is_robots)
         raise CollectionError("origem_indisponivel")
 
     def _check_robots(self) -> None:
@@ -581,21 +609,25 @@ class AgendaUnBClient:
             pages_read += 1
             html = self._get(LIST_PATH, {"start": offset} if offset else None)
             events, next_offsets = parse_listing_page(html)
-            for event in events:
-                previous = events_by_id.get(event.source_id)
-                if previous and previous != event:
-                    raise CollectionError("identidade_conflitante")
-                events_by_id[event.source_id] = event
-                if len(events_by_id) > MAX_EVENTS:
-                    raise CollectionError("limite_de_eventos")
+            self._merge_listed_events(events_by_id, events)
             pending.extend(sorted(next_offsets - seen_offsets))
         return list(events_by_id.values())
+
+    @staticmethod
+    def _merge_listed_events(events_by_id: dict[str, ListingEvent], events: list[ListingEvent]) -> None:
+        for event in events:
+            previous = events_by_id.get(event.source_id)
+            if previous and previous != event:
+                raise CollectionError("identidade_conflitante")
+            events_by_id[event.source_id] = event
+            if len(events_by_id) > MAX_EVENTS:
+                raise CollectionError("limite_de_eventos")
 
     def event_detail(self, event: ListingEvent) -> str:
         self._check_robots()
         parsed = urlsplit(event.source_url)
         expected_path = f"{DETAIL_PATH}{event.source_id}"
-        if parsed.scheme != "https" or parsed.hostname != "noticias.unb.br" or parsed.path != expected_path:
+        if parsed.scheme != "https" or parsed.hostname != SOURCE_HOST or parsed.path != expected_path:
             raise CollectionError("url_de_detalhe_invalida")
         if self._robots is not None and not self._robots.can_fetch(USER_AGENT, event.source_url):
             raise CollectionError("bloqueado_por_robots")
@@ -643,6 +675,45 @@ def _finish_run(connection: Connection, run_id: UUID, *, status: str, error_code
     })
 
 
+def _store_collected_events(connection: Connection, run_id: UUID, normalized: list[dict]) -> dict[str, int]:
+    counters = {"read": len(normalized), "created": 0, "updated": 0,
+                "unchanged": 0, "reconciled": 0, "review": 0}
+    with connection.begin():
+        for payload in normalized:
+            if "possivel_duplicata_de" not in payload:
+                duplicate_id = find_existing_duplicate(
+                    connection,
+                    title=payload["titulo"],
+                    target_date=_extract_payload_date(payload),
+                    source_id=payload["fonte_id"],
+                )
+                if duplicate_id:
+                    payload["possivel_duplicata_de"] = str(duplicate_id)
+            result = _as_mapping(connection.execute(text(
+                "select public.registrar_evento_coletado(cast(:payload as jsonb))"
+            ), {"payload": json.dumps(payload, ensure_ascii=False)}).scalar_one())
+            action = result.get("acao")
+            action_key = {"criado": "created", "atualizado": "updated",
+                          "inalterado": "unchanged", "conciliado": "reconciled"}.get(action)
+            if action_key is None:
+                raise CollectionError("resultado_de_gravacao_invalido")
+            counters[action_key] += 1
+            counters["review"] += action == "criado" and result.get("status") == "pendente"
+        _finish_run(connection, run_id, status="concluida", counters=counters)
+    return counters
+
+
+def _record_collection_failure(connection: Connection, run_id: UUID | None, error_code: str) -> dict:
+    connection.rollback()
+    if run_id is not None:
+        try:
+            with connection.begin():
+                _finish_run(connection, run_id, status="falha", error_code=error_code)
+        except Exception:
+            connection.rollback()
+    return {"id": str(run_id) if run_id else None, "status": "falha", "erro": error_code}
+
+
 def collect_events(connection: Connection, client: AgendaUnBClient | None = None) -> dict:
     """Lê toda a fonte, depois grava em uma única transação, sem apagar registros."""
     if not connection.scalar(text("select pg_try_advisory_lock(:key)"), {"key": LOCK_KEY}):
@@ -659,47 +730,12 @@ def collect_events(connection: Connection, client: AgendaUnBClient | None = None
         source = client or AgendaUnBClient()
         listed = source.list_events()
         normalized = [normalize_detail(source.event_detail(event), event) for event in listed]
-
-        counters = {"read": len(normalized), "created": 0, "updated": 0,
-                    "unchanged": 0, "reconciled": 0, "review": 0}
-        with connection.begin():
-            for payload in normalized:
-                if "possivel_duplicata_de" not in payload:
-                    duplicate_id = find_existing_duplicate(
-                        connection,
-                        title=payload["titulo"],
-                        target_date=_extract_payload_date(payload),
-                        source_id=payload["fonte_id"],
-                    )
-                    if duplicate_id:
-                        payload["possivel_duplicata_de"] = str(duplicate_id)
-                result = _as_mapping(connection.execute(text(
-                    "select public.registrar_evento_coletado(cast(:payload as jsonb))"
-                ), {"payload": json.dumps(payload, ensure_ascii=False)}).scalar_one())
-                action = result.get("acao")
-                action_key = {"criado": "created", "atualizado": "updated",
-                              "inalterado": "unchanged", "conciliado": "reconciled"}.get(action)
-                if action_key is None:
-                    raise CollectionError("resultado_de_gravacao_invalido")
-                counters[action_key] += 1
-                counters["review"] += action == "criado" and result.get("status") == "pendente"
-            _finish_run(connection, run_id, status="concluida", counters=counters)
+        counters = _store_collected_events(connection, run_id, normalized)
         return {"id": str(run_id), "status": "concluida", **counters}
     except CollectionError as error:
-        connection.rollback()
-        if run_id is not None:
-            with connection.begin():
-                _finish_run(connection, run_id, status="falha", error_code=error.code)
-        return {"id": str(run_id) if run_id else None, "status": "falha", "erro": error.code}
+        return _record_collection_failure(connection, run_id, error.code)
     except Exception:
-        connection.rollback()
-        if run_id is not None:
-            try:
-                with connection.begin():
-                    _finish_run(connection, run_id, status="falha", error_code="coleta_falhou")
-            except Exception:
-                connection.rollback()
-        return {"id": str(run_id) if run_id else None, "status": "falha", "erro": "coleta_falhou"}
+        return _record_collection_failure(connection, run_id, "coleta_falhou")
     finally:
         connection.rollback()
         connection.execute(text("select pg_advisory_unlock(:key)"), {"key": LOCK_KEY})

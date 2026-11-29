@@ -48,9 +48,20 @@ function TextEntry({ offer }) {
   }}>
     <label className="semester-field">Texto do plano<textarea aria-label="Texto do plano" rows={5} value={text} onChange={event => { submitted.current = false; setText(event.target.value); }} /></label>
     <TextCapacity size={size} />
-    <button className="manage-button"
+    <button type="submit" className="manage-button"
       disabled={!offer || !text.trim() || size > MAX_APPROVED_TEXT_BYTES}>Enviar texto e extrair</button>
   </form>;
+}
+
+function resolveQueuePlanState(plan, authorizations) {
+  const pendingText = plan.authorizationRequired && plan.preparedTextAvailable;
+  if (pendingText) {
+    return authorizations[plan.id]?.busy ? 'Iniciando extração' : 'Extrair avaliações';
+  }
+  if (plan.status === 'concluido' && plan.extractedEventsCount === 0) {
+    return 'Sem avaliações';
+  }
+  return PLAN_STATES[plan.status]?.label || 'Consultar estado';
 }
 
 function PlanQueue({ options, followed, initialOffer, onOffer, plans, selectedId, onSelect, onDeleted, onUploaded, history, page, changePage, onCatalog }) {
@@ -152,7 +163,7 @@ function PlanQueue({ options, followed, initialOffer, onOffer, plans, selectedId
     <div id="queue-panel-text" role="tabpanel" aria-labelledby="queue-tab-text" hidden={inputMode !== 'text'}>
       <TextEntry offer={selectedOffer} />
     </div>
-    <p className="sr-only" role="status">{message}</p>
+    <output className="sr-only">{message}</output>
     <div id="semester-queue-body" className={open ? '' : 'semester-queue-collapsed'}>
       {!!workspace.uploads.length && <ul className="semester-queue-list">
         {workspace.uploads.map(item => <li key={item.id}>
@@ -183,8 +194,7 @@ function PlanQueue({ options, followed, initialOffer, onOffer, plans, selectedId
       <ul className="semester-queue-list">
         {plans.map(plan => {
           const pendingText = plan.authorizationRequired && plan.preparedTextAvailable;
-          const state = pendingText ? (workspace.authorizations[plan.id]?.busy ? 'Iniciando extração' : 'Extrair avaliações')
-            : plan.status === 'concluido' && plan.extractedEventsCount === 0 ? 'Sem avaliações' : PLAN_STATES[plan.status]?.label || 'Consultar estado';
+          const state = resolveQueuePlanState(plan, workspace.authorizations);
           return <li key={plan.id} className={selectedId === plan.id ? 'is-current' : ''}>
             <div className="semester-queue-line"><Icon>{pendingText ? 'article' : PLAN_STATES[plan.status]?.icon || 'description'}</Icon>
               <div><strong>{plan.disciplina || plan.fileName}</strong>{plan.disciplina && <small>{plan.fileName}</small>}</div>
@@ -195,7 +205,7 @@ function PlanQueue({ options, followed, initialOffer, onOffer, plans, selectedId
           </li>;
         })}
       </ul>
-      {history.loading && <p role="status">Carregando planos…</p>}
+      {history.loading && <output>Carregando planos…</output>}
       <Feedback error={history.error && syllabusError(history.error, 'historico')} onRetry={history.retry} />
       {history.data && (history.data.total > SYLLABUS_PAGE_SIZE || page > 0) && <nav aria-label="Páginas de planos" className="semester-pagination">
         <button className="manage-button" disabled={page === 0 || history.loading} onClick={() => changePage(page - 1)}>Anterior</button>
@@ -204,6 +214,77 @@ function PlanQueue({ options, followed, initialOffer, onOffer, plans, selectedId
       </nav>}
     </div>
   </aside>;
+}
+
+function resolvePlanStatusMessage(plan) {
+  if (plan.status === 'concluido' && plan.extractedEventsCount === 0) {
+    return 'A análise terminou sem encontrar avaliações.';
+  }
+  if (plan.authorizationRequired) return 'O texto aguarda sua autorização.';
+  return PLAN_STATES[plan.status]?.title || 'Estado indisponível';
+}
+
+function resolveVersionVisibilityNote(isShared, version) {
+  if (isShared) return 'As avaliações desta versão estão disponíveis para seguidores autenticados da turma.';
+  return version.withdrawnAt ? 'O compartilhamento foi retirado.' : 'Somente você pode ver esta versão.';
+}
+
+function VersionSharingControls({ version, isShared, confirmAction, busy, onConfirmAction, onCancelAction, onToggleSharing }) {
+  const actionKey = `${version.id}:${isShared ? 'withdraw' : 'share'}`;
+  if (confirmAction === actionKey) {
+    return (
+      <span className="shared-inline-confirm">
+        <button
+          type="button"
+          className={`manage-button${isShared ? '' : ' primary'}`}
+          disabled={busy}
+          onClick={() => onToggleSharing(version, !isShared)}
+        >
+          {isShared ? 'Confirmar retirada' : 'Confirmar publicação'}
+        </button>
+        <button type="button" className="management-text-button" disabled={busy} onClick={onCancelAction}>
+          Cancelar
+        </button>
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={`manage-button${isShared ? ' shared-danger-action' : ' primary'}`}
+      disabled={busy}
+      onClick={() => onConfirmAction(actionKey)}
+    >
+      <Icon>{isShared ? 'visibility_off' : 'share'}</Icon>
+      {isShared ? 'Retirar compartilhamento' : 'Publicar versão'}
+    </button>
+  );
+}
+
+function PlanVersionHistoryItem({ version, isAuthor, isAdmin, confirmAction, busy, onConfirmAction, onCancelAction, onToggleSharing }) {
+  const isShared = version.visibility === 'compartilhada';
+  const canWithdraw = isShared && (isAuthor || isAdmin);
+  const canPublish = !isShared && isAuthor && version.number > 1 && version.candidates?.length > 0;
+
+  return (
+    <li>
+      <div className="shared-history-info">
+        <strong>Versão {version.number} · {isShared ? 'Compartilhada com a turma' : 'Privada'}</strong>
+        <small>{resolveVersionVisibilityNote(isShared, version)}</small>
+      </div>
+      {(canWithdraw || canPublish) && (
+        <VersionSharingControls
+          version={version}
+          isShared={isShared}
+          confirmAction={confirmAction}
+          busy={busy}
+          onConfirmAction={onConfirmAction}
+          onCancelAction={onCancelAction}
+          onToggleSharing={onToggleSharing}
+        />
+      )}
+    </li>
+  );
 }
 
 function PlanDetails({ plan, refreshKey, onClose, onOpenExtraction, onSharedChanged }) {
@@ -247,9 +328,8 @@ function PlanDetails({ plan, refreshKey, onClose, onOpenExtraction, onSharedChan
     <header className="semester-section-heading"><h2 id="semester-plan-title" tabIndex={-1}>{plan.disciplina || plan.fileName}</h2>
       <button className="manage-button" onClick={onClose}>Voltar às avaliações</button>
     </header>
-    <p role="status">{plan.status === 'concluido' && plan.extractedEventsCount === 0 ? 'A análise terminou sem encontrar avaliações.' :
-      plan.authorizationRequired ? 'O texto aguarda sua autorização.' : PLAN_STATES[plan.status]?.title || 'Estado indisponível'}</p>
-    {plan.redactedCount > 0 && <p role="status">Dados pessoais detectados foram removidos antes da análise.</p>}
+    <output>{resolvePlanStatusMessage(plan)}</output>
+    {plan.redactedCount > 0 && <output>Dados pessoais detectados foram removidos antes da análise.</output>}
     <Feedback error={plan.errorMessage || workspace.planErrors[plan.id]} onRetry={workspace.planErrors[plan.id] ? () => workspace.loadPlan(plan.id, true) : undefined} />
     {plan.preparedTextAvailable && !isProcessing(plan) && <button className="manage-button" onClick={onOpenExtraction}>Solicitar nova análise</button>}
     {isProcessing(plan) && <p>Você já pode adicionar outros planos ou revisar as avaliações disponíveis.</p>}
@@ -258,56 +338,236 @@ function PlanDetails({ plan, refreshKey, onClose, onOpenExtraction, onSharedChan
       <div className="shared-plan-details-sharing">
         <h3>Compartilhamento com a turma</h3>
         <Feedback error={shareError || (versions.error && versions.error.status !== 404 ? versions.error.message : '')} success={shareSuccess} />
-        {versions.loading && <p role="status">Consultando versões do plano…</p>}
+        {versions.loading && <output>Consultando versões do plano…</output>}
         {versionItems.length > 0 && (
           <ul className="shared-version-history-list">
-            {versionItems.map(version => {
-              const isShared = version.visibility === 'compartilhada';
-              const isAuthor = version.authorId === user.id;
-              const canWithdraw = isShared && (isAuthor || isAdmin);
-              const canPublish = !isShared && isAuthor && version.number > 1 && version.candidates?.length > 0;
-              const actionKey = `${version.id}:${isShared ? 'withdraw' : 'share'}`;
-              return <li key={version.id}>
-                <div className="shared-history-info">
-                  <strong>Versão {version.number} · {isShared ? 'Compartilhada com a turma' : 'Privada'}</strong>
-                  <small>
-                    {isShared
-                      ? 'As avaliações desta versão estão disponíveis para seguidores autenticados da turma.'
-                      : version.withdrawnAt ? 'O compartilhamento foi retirado.' : 'Somente você pode ver esta versão.'}
-                  </small>
-                </div>
-                {(canWithdraw || canPublish) && (confirmAction === actionKey ? (
-                  <span className="shared-inline-confirm">
-                    <button
-                      type="button"
-                      className={`manage-button${isShared ? '' : ' primary'}`}
-                      disabled={busy}
-                      onClick={() => handleToggleSharing(version, !isShared)}
-                    >
-                      {isShared ? 'Confirmar retirada' : 'Confirmar publicação'}
-                    </button>
-                    <button type="button" className="management-text-button" disabled={busy} onClick={() => setConfirmAction(null)}>
-                      Cancelar
-                    </button>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className={`manage-button${isShared ? ' shared-danger-action' : ' primary'}`}
-                    disabled={busy}
-                    onClick={() => { setConfirmAction(actionKey); setShareError(''); setShareSuccess(''); }}
-                  >
-                    <Icon>{isShared ? 'visibility_off' : 'share'}</Icon>
-                    {isShared ? 'Retirar compartilhamento' : 'Publicar versão'}
-                  </button>
-                ))}
-              </li>;
-            })}
+            {versionItems.map(version => (
+              <PlanVersionHistoryItem
+                key={version.id}
+                version={version}
+                isAuthor={version.authorId === user.id}
+                isAdmin={isAdmin}
+                confirmAction={confirmAction}
+                busy={busy}
+                onConfirmAction={key => { setConfirmAction(key); setShareError(''); setShareSuccess(''); }}
+                onCancelAction={() => setConfirmAction(null)}
+                onToggleSharing={handleToggleSharing}
+              />
+            ))}
           </ul>
         )}
       </div>
     )}
   </section>;
+}
+
+function resolveExplicitStep(rawStep, selectedId, initialOffer) {
+  if (rawStep === '1') return 1;
+  if (['2', '3', '4'].includes(rawStep) || Boolean(selectedId) || Boolean(initialOffer)) return 2;
+  return null;
+}
+
+function formatStep2Summary({ pendingAuthCount, attentionCount, rowsLength, processingCount }) {
+  if (pendingAuthCount > 0) {
+    return `${pendingAuthCount} ${pendingAuthCount === 1 ? 'extração pendente' : 'extrações pendentes'}`;
+  }
+  if (attentionCount > 0) {
+    return `${attentionCount} ${attentionCount === 1 ? 'data a revisar' : 'datas a revisar'}`;
+  }
+  if (rowsLength > 0) {
+    return `${rowsLength} ${rowsLength === 1 ? 'avaliação' : 'avaliações'}`;
+  }
+  return processingCount > 0 ? `${processingCount} em análise` : 'Enviar planos e importar datas';
+}
+
+function resolveDatesTab(showSharedTab, requestedView, autoOpenShared, libraryOfferId, initialLibraryResult) {
+  if (showSharedTab && requestedView === 'compartilhados') return 'shared';
+  if (autoOpenShared && requestedView !== 'avaliacoes') {
+    if (initialLibraryResult?.offeringId !== libraryOfferId) return null;
+    if (initialLibraryResult.hasVersions) return 'shared';
+  }
+  return 'reviews';
+}
+
+function collectLoadedOffers(results) {
+  return Object.fromEntries(
+    results.flatMap(result => (
+      result.status === 'fulfilled' && result.value[1]?.id === result.value[0] && result.value[1].available
+        ? [result.value]
+        : []
+    )),
+  );
+}
+
+function SemesterStepper({ activeStep, followedCount, step2Summary, onStep }) {
+  return (
+    <div className="semester-header-bar">
+      <nav className="semester-stepper" aria-label="Etapas dos planos de ensino">
+        <button
+          type="button"
+          className={`semester-step-btn${activeStep === 1 ? ' is-active' : ''}`}
+          aria-current={activeStep === 1 ? 'step' : undefined}
+          onClick={() => onStep(1)}
+        >
+          <span className="semester-step-number" aria-hidden="true">1</span>
+          <span className="semester-step-copy">
+            <strong>Selecionar turmas</strong>
+            <small>{followedCount} {followedCount === 1 ? 'turma seguida' : 'turmas seguidas'}</small>
+          </span>
+        </button>
+        <button
+          type="button"
+          className={`semester-step-btn${activeStep === 2 ? ' is-active' : ''}`}
+          aria-current={activeStep === 2 ? 'step' : undefined}
+          onClick={() => onStep(2)}
+        >
+          <span className="semester-step-number" aria-hidden="true">2</span>
+          <span className="semester-step-copy">
+            <strong>Organizar datas</strong>
+            <small>{step2Summary}</small>
+          </span>
+        </button>
+      </nav>
+    </div>
+  );
+}
+
+function SelectedPlanPanelContent({
+  wrongOffer, extractionPlan, authorizations, selectedPlan, selectedId,
+  libraryRefresh, closePlan, onOpenExtraction, refreshLibrary, planErrors, loadPlan,
+}) {
+  if (wrongOffer) {
+    return <Feedback error="Este plano pertence a outra oferta. Abra-o na lista de planos da turma." />;
+  }
+  if (extractionPlan && authorizations[extractionPlan.id]?.automatic) {
+    return <section className="semester-section"><h2 tabIndex={-1}>Iniciando extração</h2><output>Enviando o texto sanitizado para análise…</output></section>;
+  }
+  if (extractionPlan) {
+    return <SemesterExtraction key={extractionPlan.id} plan={extractionPlan} onClose={closePlan} />;
+  }
+  if (selectedPlan) {
+    return <PlanDetails key={selectedPlan.id} plan={selectedPlan} refreshKey={libraryRefresh}
+      onClose={closePlan} onOpenExtraction={onOpenExtraction} onSharedChanged={refreshLibrary} />;
+  }
+  if (!selectedId) return null;
+  return (
+    <div className="semester-section">
+      {planErrors[selectedId]
+        ? <Feedback error={planErrors[selectedId]} onRetry={() => loadPlan(selectedId, true)} />
+        : <output>Consultando plano…</output>}
+    </div>
+  );
+}
+
+function WorkspaceTabs({ datesTab, rowsCount, onSelectTab }) {
+  return (
+    <div className="semester-workspace-tabs" role="tablist" aria-label="Origem das datas">
+      <button
+        type="button"
+        role="tab"
+        id="workspace-tab-reviews"
+        aria-selected={datesTab === 'reviews'}
+        aria-controls="workspace-panel-reviews"
+        className={datesTab === 'reviews' ? 'is-active' : ''}
+        onClick={() => onSelectTab('reviews')}
+      >
+        <Icon>edit_calendar</Icon>
+        <span>Minhas avaliações{rowsCount > 0 ? ` (${rowsCount})` : ''}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        id="workspace-tab-shared"
+        aria-selected={datesTab === 'shared'}
+        aria-controls="workspace-panel-shared"
+        className={datesTab === 'shared' ? 'is-active' : ''}
+        onClick={() => onSelectTab('shared')}
+      >
+        <Icon>groups</Icon>
+        <span>Planos compartilhados da turma</span>
+      </button>
+    </div>
+  );
+}
+
+function buildMissingTimeOfferIds(allowedPlans, offers) {
+  return [...new Set(
+    allowedPlans
+      .filter(plan => (
+        plan.offeringId && !offers[plan.offeringId]
+        && plan.candidates.some(candidate => candidate.type === 'prova' && !candidate.suggestedTime && !candidate.startsAt)
+      ))
+      .map(plan => plan.offeringId),
+  )].sort((a, b) => a.localeCompare(b)).join(',');
+}
+
+function resolveFollowedOffers(followedItems, followChanges) {
+  const changed = Object.entries(followChanges);
+  return [
+    ...followedItems.filter(offer => !Object.hasOwn(followChanges, offer.id)),
+    ...changed.flatMap(([, offer]) => (offer ? [offer] : [])),
+  ];
+}
+
+function isValidOpenOffer(offer, offerId) {
+  return Boolean(offer && offer.id === offerId && typeof offer.available === 'boolean');
+}
+
+function buildOfferLookup(offerCache, followedOffers, openOfferData, openOfferId) {
+  const offers = {
+    ...offerCache,
+    ...Object.fromEntries(followedOffers.map(offer => [offer.id, offer])),
+  };
+  if (isValidOpenOffer(openOfferData, openOfferId)) {
+    offers[openOfferId] = openOfferData;
+  }
+  return offers;
+}
+
+function filterAllowedPlans(plans, authorizations) {
+  return plans.filter(plan => (
+    !authorizations[plan.id]?.busy
+    && !authorizations[plan.id]?.uncertain
+    && !plan.authorizationRequired
+    && plan.status === 'concluido'
+    && Boolean(plan.candidates?.length)
+  ));
+}
+
+function collectOfferFilteredPlans({ historyItems, recent, cachedPlans, initialOffer }) {
+  return [...new Map(
+    [...historyItems, ...recent, ...Object.values(cachedPlans)]
+      .filter(plan => !initialOffer || plan.offeringId === initialOffer)
+      .map(plan => [plan.id, plan]),
+  ).values()];
+}
+
+function resolveLibraryState(followedOffers, period, openOfferId) {
+  const libraryPool = followedOffers.filter(offer => !period || periodOf(offer) === period);
+  const libraryOfferId = openOfferId && followedOffers.some(offer => offer.id === openOfferId)
+    ? openOfferId
+    : (libraryPool[0]?.id || null);
+  return { libraryPool, libraryOfferId };
+}
+
+function focusStepTarget(stepNumber, contentEl) {
+  const target = stepNumber === 1
+    ? document.getElementById('semester-catalog-title')
+    : contentEl?.querySelector('[role="tab"][aria-selected="true"]')
+      || document.getElementById('workspace-tab-shared')
+      || document.getElementById('semester-review-title');
+  target?.focus({ preventScroll: true });
+}
+
+function applyStepNavigationParams(next, stepNumber, offerId) {
+  next.set('etapa', String(stepNumber));
+  if (offerId) {
+    next.set('oferta', offerId);
+    next.delete('periodo');
+    next.delete('plano');
+    next.delete('pagina');
+  }
+  if (offerId || stepNumber === 1) next.delete('visao');
 }
 
 function SemesterPanel({ userId }) {
@@ -326,11 +586,7 @@ function SemesterPanel({ userId }) {
   const selectedId = params.get('plano');
   const initialOffer = params.get('oferta');
   const rawStep = params.get('etapa');
-  const explicitStep = rawStep === '1'
-    ? 1
-    : (['2', '3', '4'].includes(rawStep) || Boolean(selectedId) || Boolean(initialOffer))
-      ? 2
-      : null;
+  const explicitStep = resolveExplicitStep(rawStep, selectedId, initialOffer);
   const requestedPage = Number(params.get('pagina') || 1);
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 && requestedPage <= 100000 ? requestedPage - 1 : 0;
   const followed = useSyllabusResource(userId, loadFollowed);
@@ -342,9 +598,7 @@ function SemesterPanel({ userId }) {
       return pending.length === Object.keys(current).length ? current : Object.fromEntries(pending);
     });
   }, [followed.data]);
-  const changed = Object.entries(followChanges);
-  const followedOffers = [...(followed.data?.items || empty).filter(offer => !Object.hasOwn(followChanges, offer.id)),
-    ...changed.flatMap(([, offer]) => offer ? [offer] : [])];
+  const followedOffers = resolveFollowedOffers(followed.data?.items || empty, followChanges);
   const loadHistory = useCallback(signal => syllabusApi.list(page, signal, initialOffer), [page, initialOffer]);
   const [historyReset, setHistoryReset] = useState(0);
   const history = useSyllabusResource(`${userId}:${initialOffer}:${page}:${historyReset}`, loadHistory);
@@ -355,35 +609,38 @@ function SemesterPanel({ userId }) {
   const loadOffer = useCallback(signal => catalogApi.get(openOfferId, signal), [openOfferId]);
   const openOffer = useSyllabusResource(openOfferId, loadOffer);
   useEffect(() => {
-    if (openOfferId && openOffer.data?.id === openOfferId && typeof openOffer.data.available === 'boolean') setOfferCache(current => ({ ...current, [openOfferId]: openOffer.data }));
+    if (isValidOpenOffer(openOffer.data, openOfferId)) {
+      setOfferCache(current => ({ ...current, [openOfferId]: openOffer.data }));
+    }
   }, [openOffer.data, openOfferId]);
 
-  const offers = { ...offerCache, ...Object.fromEntries(followedOffers.map(offer => [offer.id, offer])) };
-  if (openOffer.data && openOffer.data.id === openOfferId && typeof openOffer.data.available === 'boolean') offers[openOfferId] = openOffer.data;
-  const allPlans = [...new Map([...historyItems, ...workspace.recent, ...Object.values(workspace.plans)]
-    .filter(plan => !initialOffer || plan.offeringId === initialOffer)
-    .map(plan => [plan.id, plan])).values()];
-  const periods = [...new Set([...followedOffers, ...allPlans, ...Object.values(offerCache)].map(periodOf).filter(Boolean))].sort().reverse();
+  const offers = buildOfferLookup(offerCache, followedOffers, openOffer.data, openOfferId);
+  const allPlans = collectOfferFilteredPlans({
+    historyItems,
+    recent: workspace.recent,
+    cachedPlans: workspace.plans,
+    initialOffer,
+  });
+  const periods = [...new Set([...followedOffers, ...allPlans, ...Object.values(offerCache)].map(periodOf).filter(Boolean))]
+    .sort((a, b) => b.localeCompare(a));
   const period = params.get('periodo') ?? (periodOf(offers[initialOffer] || selectedPlan) || '');
   const planPeriod = plan => periodOf(offers[plan.offeringId] || plan);
-  const scoped = allPlans.filter(plan => !period || !planPeriod(plan) || period === planPeriod(plan) || plan.id === selectedId)
+  const scoped = allPlans
+    .filter(plan => !period || !planPeriod(plan) || period === planPeriod(plan) || plan.id === selectedId)
     .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-  const allowedPlans = scoped.filter(plan => !workspace.authorizations[plan.id]?.busy && !workspace.authorizations[plan.id]?.uncertain && !plan.authorizationRequired && plan.status === 'concluido' && !!plan.candidates?.length);
+  const allowedPlans = filterAllowedPlans(scoped, workspace.authorizations);
   const rows = allowedPlans.flatMap(plan => mergeReview(plan, offers[plan.offeringId]?.schedule, workspace.drafts));
-  const available = followedOffers.map(offer => offers[offer.id]).filter(offer => offer.available === true);
+  const available = followedOffers.map(offer => offers[offer.id]).filter(offer => offer?.available === true);
   const pageIds = new Set([...historyItems, ...workspace.recent].map(plan => plan.id));
   const queuePlans = scoped.filter(plan => pageIds.has(plan.id) || isProcessing(plan) || plan.id === selectedId || plan.authorizationRequired);
-  const offerIds = [...new Set(allowedPlans.filter(plan => plan.offeringId && !offers[plan.offeringId] &&
-    plan.candidates.some(candidate => candidate.type === 'prova' && !candidate.suggestedTime && !candidate.startsAt))
-    .map(plan => plan.offeringId))].sort().join(',');
+  const offerIds = buildMissingTimeOfferIds(allowedPlans, offers);
   useEffect(() => {
     if (!offerIds) return;
     const controller = new AbortController();
-    Promise.allSettled(offerIds.split(',').map(async id => [id, await catalogApi.get(id, controller.signal)]))
+    void Promise.allSettled(offerIds.split(',').map(async id => [id, await catalogApi.get(id, controller.signal)]))
       .then(results => {
         if (controller.signal.aborted) return;
-        const loaded = Object.fromEntries(results.flatMap(result => result.status === 'fulfilled' && result.value[1]?.id === result.value[0] &&
-          result.value[1].available ? [result.value] : []));
+        const loaded = collectLoadedOffers(results);
         if (Object.keys(loaded).length) setOfferCache(current => ({ ...current, ...loaded }));
       });
     return () => controller.abort();
@@ -441,24 +698,8 @@ function SemesterPanel({ userId }) {
   });
   const goToStep = (stepNumber, offerId) => {
     setAutoStep(stepNumber);
-    updateParams(next => {
-      next.set('etapa', String(stepNumber));
-      if (offerId) {
-        next.set('oferta', offerId);
-        next.delete('periodo');
-        next.delete('plano');
-        next.delete('pagina');
-      }
-      if (offerId || stepNumber === 1) next.delete('visao');
-    });
-    requestAnimationFrame(() => {
-      const target = stepNumber === 1
-        ? document.getElementById('semester-catalog-title')
-        : contentRef.current?.querySelector('[role="tab"][aria-selected="true"]')
-          || document.getElementById('workspace-tab-shared')
-          || document.getElementById('semester-review-title');
-      target?.focus({ preventScroll: true });
-    });
+    updateParams(next => applyStepNavigationParams(next, stepNumber, offerId));
+    requestAnimationFrame(() => focusStepTarget(stepNumber, contentRef.current));
   };
   const closePlan = () => {
     setAutoStep(2);
@@ -496,14 +737,11 @@ function SemesterPanel({ userId }) {
     followed.retry();
   };
 
-  const libraryPool = followedOffers.filter(offer => !period || periodOf(offer) === period);
-  const libraryOfferId = (openOfferId && followedOffers.some(offer => offer.id === openOfferId))
-    ? openOfferId
-    : (libraryPool[0]?.id || null);
+  const { libraryPool, libraryOfferId } = resolveLibraryState(followedOffers, period, openOfferId);
   // The detail request auto-shares eligible v1 plans before returning the extraction result.
   const completedPlanIds = Object.values(workspace.plans)
     .filter(plan => plan.offeringId === libraryOfferId && plan.status === 'concluido' && plan.candidates?.length > 0)
-    .map(plan => plan.id).sort().join(',');
+    .map(plan => plan.id).sort((a, b) => a.localeCompare(b)).join(',');
   const refreshLibrary = () => setLibraryRefresh(count => count + 1);
   const onSubmissionsDeleted = () => {
     setExtractionId(null);
@@ -526,63 +764,22 @@ function SemesterPanel({ userId }) {
   const pendingAuthCount = scoped.filter(plan => plan.authorizationRequired && plan.preparedTextAvailable).length;
   const attentionCount = rows.filter(row => row.attention).length;
   const addedCount = rows.filter(row => row.status === 'confirmado' && !row.candidate.removed).length;
-  const step2Summary = pendingAuthCount > 0
-    ? `${pendingAuthCount} ${pendingAuthCount === 1 ? 'extração pendente' : 'extrações pendentes'}`
-    : attentionCount > 0
-      ? `${attentionCount} ${attentionCount === 1 ? 'data a revisar' : 'datas a revisar'}`
-      : rows.length > 0
-        ? `${rows.length} ${rows.length === 1 ? 'avaliação' : 'avaliações'}`
-        : processingCount > 0
-          ? `${processingCount} em análise`
-          : 'Enviar planos e importar datas';
+  const step2Summary = formatStep2Summary({ pendingAuthCount, attentionCount, rowsLength: rows.length, processingCount });
   const showSharedTab = Boolean(libraryOfferId && !wrongOffer);
   const requestedView = params.get('visao');
   const autoOpenShared = showSharedTab && !selectedId && !['3', '4'].includes(rawStep)
     && (!initialOffer || initialOffer === libraryOfferId);
-  let datesTab = 'reviews';
-  if (showSharedTab && requestedView === 'compartilhados') {
-    datesTab = 'shared';
-  } else if (autoOpenShared && requestedView !== 'avaliacoes') {
-    if (initialLibraryResult?.offeringId !== libraryOfferId) datesTab = null;
-    else if (initialLibraryResult.hasVersions) datesTab = 'shared';
-  }
+  const datesTab = resolveDatesTab(showSharedTab, requestedView, autoOpenShared, libraryOfferId, initialLibraryResult);
   const setDatesTab = tab => updateParams(next => {
     next.set('etapa', '2');
     next.set('visao', tab === 'shared' ? 'compartilhados' : 'avaliacoes');
   });
 
   return <div className="semester-panel">
-    <div className="semester-header-bar">
-      <nav className="semester-stepper" aria-label="Etapas dos planos de ensino">
-        <button
-          type="button"
-          className={`semester-step-btn${activeStep === 1 ? ' is-active' : ''}`}
-          aria-current={activeStep === 1 ? 'step' : undefined}
-          onClick={() => goToStep(1)}
-        >
-          <span className="semester-step-number" aria-hidden="true">1</span>
-          <span className="semester-step-copy">
-            <strong>Selecionar turmas</strong>
-            <small>{followedOffers.length} {followedOffers.length === 1 ? 'turma seguida' : 'turmas seguidas'}</small>
-          </span>
-        </button>
-        <button
-          type="button"
-          className={`semester-step-btn${activeStep === 2 ? ' is-active' : ''}`}
-          aria-current={activeStep === 2 ? 'step' : undefined}
-          onClick={() => goToStep(2)}
-        >
-          <span className="semester-step-number" aria-hidden="true">2</span>
-          <span className="semester-step-copy">
-            <strong>Organizar datas</strong>
-            <small>{step2Summary}</small>
-          </span>
-        </button>
-      </nav>
-    </div>
+    <SemesterStepper activeStep={activeStep} followedCount={followedOffers.length} step2Summary={step2Summary} onStep={goToStep} />
     <Feedback error={followed.error && 'Não foi possível carregar suas turmas.'} onRetry={followed.retry} />
     {activeStep === null && (
-      <div className="semester-section"><p role="status">Carregando suas turmas…</p></div>
+      <div className="semester-section"><output>Carregando suas turmas…</output></div>
     )}
     <div id="semester-step-classes" hidden={activeStep !== 1}>
       <SemesterCatalog
@@ -620,45 +817,23 @@ function SemesterPanel({ userId }) {
           onUploaded={() => { updateParams(next => next.delete('pagina')); history.retry(); }}
           changePage={index => updateParams(next => next.set('pagina', String(index + 1)))} />
         <div className="semester-content" ref={contentRef}>
-          {wrongOffer ? <Feedback error="Este plano pertence a outra oferta. Abra-o na lista de planos da turma." /> :
-            extractionPlan && workspace.authorizations[extractionPlan.id]?.automatic
-              ? <section className="semester-section"><h2 tabIndex={-1}>Iniciando extração</h2><p role="status">Enviando o texto sanitizado para análise…</p></section> :
-            extractionPlan ? <SemesterExtraction key={extractionPlan.id} plan={extractionPlan} onClose={closePlan} /> :
-            selectedPlan ? <PlanDetails key={selectedPlan.id} plan={selectedPlan} refreshKey={libraryRefresh}
-              onClose={closePlan} onOpenExtraction={() => setExtractionId(selectedId)} onSharedChanged={refreshLibrary} /> :
-            selectedId ? <div className="semester-section">{workspace.planErrors[selectedId] ?
-              <Feedback error={workspace.planErrors[selectedId]} onRetry={() => loadPlan(selectedId, true)} /> : <p role="status">Consultando plano…</p>}</div> : null}
+          <SelectedPlanPanelContent
+            wrongOffer={wrongOffer}
+            extractionPlan={extractionPlan}
+            authorizations={workspace.authorizations}
+            selectedPlan={selectedPlan}
+            selectedId={selectedId}
+            libraryRefresh={libraryRefresh}
+            closePlan={closePlan}
+            onOpenExtraction={() => setExtractionId(selectedId)}
+            refreshLibrary={refreshLibrary}
+            planErrors={workspace.planErrors}
+            loadPlan={loadPlan}
+          />
           {selectedPlan && !selectedPlan.authorizationRequired && pendingAuth && <button className="manage-button" onClick={() => selectPlan(pendingAuth.id)}>Abrir próximo plano <Icon>arrow_forward</Icon></button>}
-          {showSharedTab && (
-            <div className="semester-workspace-tabs" role="tablist" aria-label="Origem das datas">
-              <button
-                type="button"
-                role="tab"
-                id="workspace-tab-reviews"
-                aria-selected={datesTab === 'reviews'}
-                aria-controls="workspace-panel-reviews"
-                className={datesTab === 'reviews' ? 'is-active' : ''}
-                onClick={() => setDatesTab('reviews')}
-              >
-                <Icon>edit_calendar</Icon>
-                <span>Minhas avaliações{rows.length > 0 ? ` (${rows.length})` : ''}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                id="workspace-tab-shared"
-                aria-selected={datesTab === 'shared'}
-                aria-controls="workspace-panel-shared"
-                className={datesTab === 'shared' ? 'is-active' : ''}
-                onClick={() => setDatesTab('shared')}
-              >
-                <Icon>groups</Icon>
-                <span>Planos compartilhados da turma</span>
-              </button>
-            </div>
-          )}
+          {showSharedTab && <WorkspaceTabs datesTab={datesTab} rowsCount={rows.length} onSelectTab={setDatesTab} />}
           {datesTab === null && (
-            <div className="semester-section"><p role="status">Consultando planos compartilhados…</p></div>
+            <div className="semester-section"><output>Consultando planos compartilhados…</output></div>
           )}
           <div
             id="workspace-panel-reviews"

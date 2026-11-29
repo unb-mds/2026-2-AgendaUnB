@@ -59,6 +59,11 @@ class ProcessingConfig:
     reference_schedule: str | None = None
 
     def __post_init__(self):
+        self._validate_timeouts_and_limits()
+        self._validate_budget_and_rates()
+        self._validate_fallback()
+
+    def _validate_timeouts_and_limits(self):
         if not (math.isfinite(self.timeout_seconds) and 0 < self.timeout_seconds <= 45 and 1 <= self.max_attempts <= 5):
             raise ValueError("Timeout deve estar em (0, 45] e tentativas entre 1 e 5.")
         if not (math.isfinite(self.attempt_timeout_seconds) and 0 < self.attempt_timeout_seconds <= 60 and
@@ -68,6 +73,8 @@ class ProcessingConfig:
             raise ValueError("Limites de páginas ou texto inválidos.")
         if not (128 <= self.max_output_tokens <= 8192 and self.lease_seconds >= 90):
             raise ValueError("Limites de saída ou lease inválidos.")
+
+    def _validate_budget_and_rates(self):
         if not (0 <= self.rate_limit_delay_seconds <= 300 and
                 math.isfinite(self.min_interval_seconds) and 0 <= self.min_interval_seconds <= 30):
             raise ValueError("Intervalo de rate limit ou cadência inválido.")
@@ -77,6 +84,8 @@ class ProcessingConfig:
             raise ValueError("Orçamento, preços e intervalo de tentativas inválidos.")
         if not math.isfinite(self.fallback_timeout_seconds) or not 0 < self.fallback_timeout_seconds <= 30:
             raise ValueError("Timeout do provedor de contingência deve estar em (0, 30].")
+
+    def _validate_fallback(self):
         if self.fallback_provider not in ("", "groq", "openrouter", "mistral"):
             raise ValueError("Provedor de contingência não permitido.")
         if self.fallback_provider and not self.fallback_model:
