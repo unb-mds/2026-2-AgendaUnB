@@ -33,6 +33,14 @@ O campo **verificado** é o mais importante. Sem ele, a entrada declara o uso ma
 
 ## Entradas
 
+### 29/11/2026 — Correção do fallback Groq (`fallback_http_404`) com allowlist gratuita e diagnóstico HTTP
+- **Quem:** Luis Davi
+- **Ferramenta:** Google Antigravity (Gemini) e Pytest
+- **O que foi pedido:** Resolver o erro `fallback_http_404` em produção causado pela descontinuação do modelo `llama-3.3-70b-versatile` na Groq, migrando para a allowlist gratuita (`openai/gpt-oss-120b` como padrão e `openai/gpt-oss-20b` como alternativa), melhorando o diagnóstico sanitizado de erros HTTP e atualizando exemplos, ADR-014 e testes.
+- **O que entrou no repositório:** `backend/src/modules/syllabus/processing_config.py` (`FALLBACK_PROVIDER_ALLOWLIST` com `openai/gpt-oss-120b`/`openai/gpt-oss-20b` para Groq, novo default `openai/gpt-oss-120b` e timeout padrão `15.0s`), `backend/src/modules/syllabus/fallback_provider.py` (novo modelo padrão Groq, `_fallback_error_reason` com tags sanitizadas como `fallback_http_404_model`/`fallback_http_401_api_key`/`fallback_http_429_rate_limit` e remoção segura de cerca Markdown JSON), `backend/src/modules/syllabus/preparation.py` e `privacy.py` (alinhamento com a allowlist e timeout padrão `15s`), `.env.example`, `docs/deploy/render.env.example`, `docs/arquitetura/adrs/adr-014-processamento-assincrono-planos-ia.md`, `backend/tests/test_syllabus_processing.py`, `test_syllabus_task.py`, `test_syllabus_database.py` e esta entrada em `docs/processo/uso-de-ia.md`.
+- **O que foi verificado:** Execução da suíte do módulo `syllabus` (`235 passed` no conjunto de testes unitários/API de processamento, tarefas isoladas, preparação, Gemini, revisão e upload; `28 passed` na rodada focada de fallback após ajuste do assert de timeout).
+- **O que foi rejeitado ou corrigido:** As variáveis `SYLLABUS_FALLBACK_MODEL` e `SYLLABUS_FALLBACK_TIMEOUT_SECONDS` no Render não foram alteradas antes do merge na `main` porque a versão ainda em execução em produção rejeitaria modelos fora do antigo valor único (`llama-3.3-70b-versatile`).
+
 ### 26/11/2026 — S8-B05: banco de dados e configuração para contingência de IA (fallback)
 - **Quem:** Luis Davi
 - **Ferramenta:** Google Antigravity (Gemini) e Pytest

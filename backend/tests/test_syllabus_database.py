@@ -313,7 +313,7 @@ def test_worker_postgres_constraints_and_candidate_array(database):
 @pytest.mark.parametrize(
     ("provider_name", "model_name"),
     [
-        ("groq", "llama-3.3-70b-versatile"),
+        ("groq", "openai/gpt-oss-120b"),
         ("openrouter", "openrouter/free"),
         ("mistral", "mistral-small-latest"),
     ],

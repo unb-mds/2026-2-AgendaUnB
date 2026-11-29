@@ -87,7 +87,7 @@ def _build_local_processing_config(env: Mapping[str, str], terms_ready: bool) ->
         fallback_provider=env.get("SYLLABUS_FALLBACK_PROVIDER", "").strip().lower(),
         fallback_api_key=env.get("SYLLABUS_FALLBACK_API_KEY", "").strip().strip('"').strip("'"),
         fallback_model=env.get("SYLLABUS_FALLBACK_MODEL", "").strip(),
-        fallback_timeout_seconds=float(env.get("SYLLABUS_FALLBACK_TIMEOUT_SECONDS", "8")),
+        fallback_timeout_seconds=float(env.get("SYLLABUS_FALLBACK_TIMEOUT_SECONDS", "15")),
         timeout_seconds=float(env.get("SYLLABUS_AI_TIMEOUT_SECONDS", "12")),
         attempt_timeout_seconds=float(env.get("SYLLABUS_ATTEMPT_TIMEOUT_SECONDS", "18")),
         max_attempts=int(env.get("SYLLABUS_MAX_ATTEMPTS", "2")),
