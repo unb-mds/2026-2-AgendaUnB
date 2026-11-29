@@ -57,7 +57,7 @@ class GoogleOAuthSettings:
         try:
             key = values["encryption_key"].encode("ascii")
             cipher = Fernet(key)
-        except (UnicodeEncodeError, ValueError):
+        except ValueError:
             raise HTTPException(status_code=503, detail="Chave de proteção Google inválida") from None
         return cls(
             client_id=values["client_id"],
@@ -122,46 +122,38 @@ def disconnect(db: Session, user: CurrentUser) -> str:
     return "confirmed" if revoked else "not_confirmed_remove_access_in_google"
 
 
-def finish_authorization(db: Session, state: str, code: str | None, settings: GoogleOAuthSettings) -> str:
-    digest = hashlib.sha256(state.encode()).hexdigest()
-    user_id = db.scalar(select(GoogleCalendarOAuthState.user_id).where(
-        GoogleCalendarOAuthState.state_hash == digest
-    ))
-    if user_id is None:
-        return "invalid_state"
-
-    # Serialize callback, restart and disconnect for this profile.
-    lock_account(db, user_id)
+def _consume_oauth_state(
+    db: Session, digest: str, code: str | None, settings: GoogleOAuthSettings
+) -> tuple[str | None, object | None, str | None]:
     pending = db.get(GoogleCalendarOAuthState, digest)
     if pending is None:
-        return "invalid_state"
+        return None, None, "invalid_state"
     db.delete(pending)
     expires = pending.expires_at
     if expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)
     if expires <= datetime.now(timezone.utc):
-        return "invalid_state"
+        return None, None, "invalid_state"
     if not code:
-        return "denied"
+        return None, None, "denied"
     try:
         verifier = settings.cipher.decrypt(pending.encrypted_code_verifier.encode()).decode()
     except InvalidToken:
-        return "invalid_state"
+        return None, None, "invalid_state"
+    return verifier, pending.agenda_email, None
 
-    token = _exchange_code(code, verifier, settings)
-    scope = token.get("scope")
-    if not isinstance(scope, str) or CALENDAR_SCOPE not in scope.split():
-        return "denied"
-    identity = _google_identity(token["access_token"])
-    google_email = identity["email"].strip().casefold()
-    if google_email != pending.agenda_email or google_email != confirmed_agenda_email(db, user_id):
-        return "email_mismatch"
 
+def _upsert_connection_and_consent(
+    db: Session,
+    user_id,
+    identity: dict,
+    google_email: str,
+    scope: str,
+    token: dict,
+    refresh_token: str,
+    settings: GoogleOAuthSettings,
+) -> str:
     connection = db.get(GoogleCalendarConnection, user_id)
-    refresh_token = token.get("refresh_token")
-    if not isinstance(refresh_token, str) or not refresh_token:
-        return "offline_access_unavailable"
-
     try:
         # Keep state consumption when the Google identity is already linked.
         with db.begin_nested():
@@ -187,6 +179,38 @@ def finish_authorization(db: Session, state: str, code: str | None, settings: Go
     except IntegrityError:
         return "different_google_account"
     return "connected"
+
+
+def finish_authorization(db: Session, state: str, code: str | None, settings: GoogleOAuthSettings) -> str:
+    digest = hashlib.sha256(state.encode()).hexdigest()
+    user_id = db.scalar(select(GoogleCalendarOAuthState.user_id).where(
+        GoogleCalendarOAuthState.state_hash == digest
+    ))
+    if user_id is None:
+        return "invalid_state"
+
+    # Serialize callback, restart and disconnect for this profile.
+    lock_account(db, user_id)
+    verifier, agenda_email, error = _consume_oauth_state(db, digest, code, settings)
+    if error is not None:
+        return error
+
+    token = _exchange_code(code, verifier, settings)
+    scope = token.get("scope")
+    if not isinstance(scope, str) or CALENDAR_SCOPE not in scope.split():
+        return "denied"
+    identity = _google_identity(token["access_token"])
+    google_email = identity["email"].strip().casefold()
+    if google_email != agenda_email or google_email != confirmed_agenda_email(db, user_id):
+        return "email_mismatch"
+
+    refresh_token = token.get("refresh_token")
+    if not isinstance(refresh_token, str) or not refresh_token:
+        return "offline_access_unavailable"
+
+    return _upsert_connection_and_consent(
+        db, user_id, identity, google_email, scope, token, refresh_token, settings
+    )
 
 
 def create_authorization(db: Session, user: CurrentUser, settings: GoogleOAuthSettings) -> str:

@@ -264,13 +264,15 @@ def test_retry_does_not_recreate_deleted_confirmed_event(api):
     sid, cid, _ = _create_syllabus(sessions, auth["value"].id)
     payload = {"candidates": [{"candidateId": str(cid), "startsAt": "2026-11-10T09:00:00Z"}]}
     result = _confirm(client, sid, payload, "delete-retry-001")
-    assert result.status_code == 200 and len(result.json()["events"]) == 1
+    assert result.status_code == 200
+    assert len(result.json()["events"]) == 1
     with sessions() as db:
         event = db.scalar(select(PersonalEvent).where(PersonalEvent.origin_candidate_id == cid))
         db.delete(event)
         db.commit()
     retry = _confirm(client, sid, payload, "delete-retry-001")
-    assert retry.status_code == 200 and retry.json()["events"] == []
+    assert retry.status_code == 200
+    assert retry.json()["events"] == []
     assert retry.json()["items"][0]["removed"] is True
     detail = client.get(f"/api/v1/syllabus/{sid}")
     assert detail.status_code == 200

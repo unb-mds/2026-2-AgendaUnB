@@ -60,6 +60,18 @@ from src.services.storage import SupabaseStorageService, get_storage_service
 
 router = APIRouter(prefix="/syllabus", tags=["syllabus"])
 
+_PLAN_NOT_FOUND = "Plano de ensino não encontrado."
+_PLAN_NOT_READY = "O plano ainda não está pronto para confirmação."
+_VERSION_NOT_FOUND = "Versão do plano não encontrada."
+_RESPONSES_404_PLAN = {404: {"description": _PLAN_NOT_FOUND}}
+_RESPONSES_403_404_409_422_503 = {
+    403: {"description": "Sem permissão para acessar ou editar este plano"},
+    404: {"description": _PLAN_NOT_FOUND},
+    409: {"description": "Estado atual do plano ou chave de idempotência impede a operação"},
+    422: {"description": "Dados inválidos na solicitação"},
+    503: {"description": "Serviço indisponível no momento"},
+}
+
 
 def _sqlstate(error: DBAPIError) -> str | None:
     original = getattr(error, "orig", None)
@@ -72,7 +84,7 @@ def _confirmation_error(error: DBAPIError) -> HTTPException:
         "42501": (403, "Você não tem permissão para acessar esta versão do plano."),
         "P0002": (404, "Plano, versão ou candidato não encontrado."),
         "22023": (422, "A seleção contém dados inválidos ou uma data que precisa ser corrigida."),
-        "55000": (409, "O plano ainda não está pronto para confirmação."),
+        "55000": (409, _PLAN_NOT_READY),
         "AG409": (409, "Esta chave de idempotência já foi usada com outro conteúdo."),
     }
     status_code, detail = mapping.get(code, (503, "Não foi possível confirmar os candidatos agora."))
@@ -154,7 +166,6 @@ def _can_read_version(db: Session, user_id: UUID, syllabus: Syllabus, version: S
 
 
 def _auto_share_version_if_eligible(
-    db: Session,
     syllabus: Syllabus,
     version: SyllabusVersion | None,
     *,
@@ -237,18 +248,172 @@ def _rebind_events_for_revision(
     db.flush()
 
 
+def _replay_sqlite_confirmation(
+    db: Session,
+    syllabus_id: UUID,
+    user_id: UUID,
+    operation: ImportOperation,
+    content_hash: str,
+    requested_candidates: list,
+) -> ConfirmSyllabusResponse:
+    if operation.content_hash != content_hash:
+        raise HTTPException(status_code=409, detail="Esta chave de idempotência já foi usada com outro conteúdo.")
+    saved = db.scalars(select(ImportItem).where(ImportItem.operation_id == operation.id)).all()
+    rows = []
+    for item in saved:
+        removed = item.event_id is None or db.get(PersonalEvent, item.event_id) is None
+        rows.append({
+            "candidato_id": item.candidate_id,
+            "evento_id": None if removed else item.event_id,
+            "resultado": item.result,
+            "removido": removed,
+            "tipo_revisado": item.candidate_type,
+        })
+    return _confirmation_response(db, syllabus_id, user_id, operation.id, rows, requested_candidates, repeated=True)
+
+
+def _resolve_candidate_starts_at(reviewed, candidate: SyllabusCandidate) -> tuple[datetime, bool, object, object]:
+    if reviewed.all_day:
+        start_date = reviewed.start_date
+        end_date = reviewed.end_date or (start_date + timedelta(days=1))
+        starts_at = datetime.combine(start_date, dt_time.min, tzinfo=timezone(timedelta(hours=-3)))
+        return starts_at, True, start_date, end_date
+    if reviewed.starts_at is not None:
+        starts_at = reviewed.starts_at
+    elif not candidate.ambiguous and candidate.starts_at is not None:
+        starts_at = (
+            candidate.starts_at.replace(tzinfo=timezone.utc)
+            if candidate.starts_at.tzinfo is None
+            else candidate.starts_at
+        )
+    elif (
+        not candidate.ambiguous
+        and candidate.data_sugerida is not None
+        and candidate.hora_sugerida is not None
+    ):
+        starts_at = datetime.combine(
+            candidate.data_sugerida,
+            candidate.hora_sugerida,
+            tzinfo=timezone(timedelta(hours=-3)),
+        )
+    else:
+        starts_at = None
+    if starts_at is None or starts_at.tzinfo is None or starts_at.utcoffset() is None:
+        raise HTTPException(status_code=422, detail="Corrija a data ambígua antes de confirmar o candidato.")
+    return starts_at, False, None, None
+
+
+def _prepare_sqlite_confirmations(
+    db: Session,
+    syllabus_id: UUID,
+    version_id: UUID | None,
+    version: SyllabusVersion | None,
+    user_id: UUID,
+    requested_candidates: list,
+) -> list[tuple]:
+    requested_ids = [item.candidate_id for item in requested_candidates]
+    query = select(SyllabusCandidate).where(
+        SyllabusCandidate.syllabus_id == syllabus_id,
+        SyllabusCandidate.id.in_(requested_ids),
+    )
+    if version_id is not None:
+        query = query.where(SyllabusCandidate.version_id == version_id)
+    by_id = {candidate.id: candidate for candidate in db.scalars(query).all()}
+    if len(by_id) != len(requested_ids):
+        raise HTTPException(status_code=422, detail="Um ou mais candidatos não pertencem a este plano.")
+    prepared = []
+    for reviewed in requested_candidates:
+        candidate = by_id[reviewed.candidate_id]
+        if candidate.status == "descartado" and (version is None or version.author_id == user_id):
+            raise HTTPException(status_code=422, detail="Um candidato descartado não pode ser confirmado.")
+        title = (reviewed.title or candidate.title).strip()
+        if len(title) < 3:
+            raise HTTPException(status_code=422, detail="O título revisado deve ter ao menos 3 caracteres.")
+        starts_at, all_day, start_date, end_date = _resolve_candidate_starts_at(reviewed, candidate)
+        prepared.append((reviewed, candidate, title, starts_at, all_day, start_date, end_date))
+    return prepared
+
+
+def _create_confirmed_personal_event(
+    db: Session,
+    syllabus: Syllabus,
+    version_id: UUID | None,
+    user_id: UUID,
+    entry: tuple,
+) -> PersonalEvent:
+    reviewed, candidate, title, starts_at, all_day, start_date, end_date = entry
+    event = PersonalEvent(
+        user_id=user_id,
+        title=title,
+        description=reviewed.description or candidate.source_excerpt,
+        starts_at=starts_at,
+        all_day=all_day,
+        start_date=start_date,
+        end_date=end_date,
+        category_id=_category_id(db, reviewed.category),
+        origin_syllabus_id=syllabus.id,
+        origin_candidate_id=candidate.id,
+        origin_version_id=candidate.version_id or version_id,
+        origin_page=candidate.source_page,
+        origin_excerpt=candidate.source_excerpt,
+    )
+    db.add(event)
+    db.flush()
+    return event
+
+
+def _update_confirmed_personal_event(db: Session, event: PersonalEvent, entry: tuple) -> None:
+    reviewed, _candidate, title, starts_at, all_day, start_date, end_date = entry
+    if reviewed.title is not None:
+        event.title = title
+    if reviewed.starts_at is not None or reviewed.all_day:
+        event.starts_at = starts_at
+        event.all_day = all_day
+        event.start_date = start_date
+        event.end_date = end_date
+    if reviewed.description is not None:
+        event.description = reviewed.description
+    if reviewed.category is not None:
+        event.category_id = _category_id(db, reviewed.category)
+
+
+def _upsert_sqlite_confirmed_event(
+    db: Session,
+    syllabus: Syllabus,
+    version: SyllabusVersion | None,
+    version_id: UUID | None,
+    user_id: UUID,
+    entry: tuple,
+) -> tuple[PersonalEvent, str]:
+    reviewed, candidate = entry[0], entry[1]
+    event = db.scalar(select(PersonalEvent).where(
+        PersonalEvent.user_id == user_id,
+        PersonalEvent.origin_candidate_id == candidate.id,
+    ))
+    result = "ja_importado" if event else "criado"
+    if event is None:
+        event = _create_confirmed_personal_event(db, syllabus, version_id, user_id, entry)
+    else:
+        _update_confirmed_personal_event(db, event, entry)
+    if version is None or (version.author_id == user_id and version.visibility == "privada"):
+        if reviewed.kind is not None:
+            candidate.kind = reviewed.kind
+        candidate.status = "confirmado"
+    return event, result
+
+
 def _confirm_sqlite(syllabus_id: UUID, payload: ConfirmSyllabusRequest, user_id: UUID,
                     idempotency_key: str, db: Session, resolved_version_id: UUID | None = None) -> ConfirmSyllabusResponse:
     """ORM equivalente usado pela suíte SQLite; produção usa a função PostgreSQL."""
     syllabus = db.get(Syllabus, syllabus_id)
     if syllabus is None:
-        raise HTTPException(status_code=404, detail="Plano de ensino não encontrado.")
+        raise HTTPException(status_code=404, detail=_PLAN_NOT_FOUND)
     version_id = resolved_version_id if resolved_version_id is not None else syllabus.approved_version_id
     version = db.get(SyllabusVersion, version_id) if version_id is not None else None
     if not _can_read_version(db, user_id, syllabus, version):
-        raise HTTPException(status_code=404, detail="Plano de ensino não encontrado.")
+        raise HTTPException(status_code=404, detail=_PLAN_NOT_FOUND)
     if syllabus.status not in {"completed", "concluido"}:
-        raise HTTPException(status_code=409, detail="O plano ainda não está pronto para confirmação.")
+        raise HTTPException(status_code=409, detail=_PLAN_NOT_READY)
 
     items = _confirmation_payload(payload)
     canonical = json.dumps({"version": str(version_id or ""), "items": items},
@@ -259,21 +424,7 @@ def _confirm_sqlite(syllabus_id: UUID, payload: ConfirmSyllabusRequest, user_id:
         ImportOperation.idempotency_key == idempotency_key,
     ))
     if operation is not None:
-        if operation.content_hash != content_hash:
-            raise HTTPException(status_code=409, detail="Esta chave de idempotência já foi usada com outro conteúdo.")
-        saved = db.scalars(select(ImportItem).where(ImportItem.operation_id == operation.id)).all()
-        rows = []
-        for item in saved:
-            removed = item.event_id is None or db.get(PersonalEvent, item.event_id) is None
-            rows.append({
-                "candidato_id": item.candidate_id,
-                "evento_id": None if removed else item.event_id,
-                "resultado": item.result,
-                "removido": removed,
-                "tipo_revisado": item.candidate_type,
-            })
-        return _confirmation_response(db, syllabus_id, user_id, operation.id, rows, payload.candidates,
-                                      repeated=True)
+        return _replay_sqlite_confirmation(db, syllabus_id, user_id, operation, content_hash, payload.candidates)
 
     _rebind_events_for_revision(
         db,
@@ -283,58 +434,7 @@ def _confirm_sqlite(syllabus_id: UUID, payload: ConfirmSyllabusRequest, user_id:
         idempotency_key=idempotency_key,
         requested_candidates=payload.candidates,
     )
-
-    requested_ids = [item.candidate_id for item in payload.candidates]
-    query = select(SyllabusCandidate).where(
-        SyllabusCandidate.syllabus_id == syllabus_id,
-        SyllabusCandidate.id.in_(requested_ids),
-    )
-    if version_id is not None:
-        query = query.where(SyllabusCandidate.version_id == version_id)
-    candidates = db.scalars(query).all()
-    by_id = {candidate.id: candidate for candidate in candidates}
-    if len(by_id) != len(requested_ids):
-        raise HTTPException(status_code=422, detail="Um ou mais candidatos não pertencem a este plano.")
-
-    prepared = []
-    for reviewed in payload.candidates:
-        candidate = by_id[reviewed.candidate_id]
-        if candidate.status == "descartado" and (version is None or version.author_id == user_id):
-            raise HTTPException(status_code=422, detail="Um candidato descartado não pode ser confirmado.")
-        title = (reviewed.title or candidate.title).strip()
-        if len(title) < 3:
-            raise HTTPException(status_code=422, detail="O título revisado deve ter ao menos 3 caracteres.")
-        if reviewed.all_day:
-            start_date = reviewed.start_date
-            end_date = reviewed.end_date or (start_date + timedelta(days=1))
-            starts_at = datetime.combine(start_date, dt_time.min, tzinfo=timezone(timedelta(hours=-3)))
-        else:
-            start_date = None
-            end_date = None
-            if reviewed.starts_at is not None:
-                starts_at = reviewed.starts_at
-            elif not candidate.ambiguous and candidate.starts_at is not None:
-                starts_at = (
-                    candidate.starts_at.replace(tzinfo=timezone.utc)
-                    if candidate.starts_at.tzinfo is None
-                    else candidate.starts_at
-                )
-            elif (
-                not candidate.ambiguous
-                and candidate.data_sugerida is not None
-                and candidate.hora_sugerida is not None
-            ):
-                starts_at = datetime.combine(
-                    candidate.data_sugerida,
-                    candidate.hora_sugerida,
-                    tzinfo=timezone(timedelta(hours=-3)),
-                )
-            else:
-                starts_at = None
-            if starts_at is None or starts_at.tzinfo is None or starts_at.utcoffset() is None:
-                raise HTTPException(status_code=422, detail="Corrija a data ambígua antes de confirmar o candidato.")
-        prepared.append((reviewed, candidate, title, starts_at, reviewed.all_day, start_date, end_date))
-
+    prepared = _prepare_sqlite_confirmations(db, syllabus_id, version_id, version, user_id, payload.candidates)
     operation = ImportOperation(
         user_id=user_id,
         idempotency_key=idempotency_key,
@@ -344,54 +444,16 @@ def _confirm_sqlite(syllabus_id: UUID, payload: ConfirmSyllabusRequest, user_id:
     db.add(operation)
     db.flush()
     rows = []
-    for reviewed, candidate, title, starts_at, all_day, start_date, end_date in prepared:
-        event = db.scalar(select(PersonalEvent).where(
-            PersonalEvent.user_id == user_id,
-            PersonalEvent.origin_candidate_id == candidate.id,
-        ))
-        result = "ja_importado" if event else "criado"
-        if event is None:
-            event = PersonalEvent(
-                user_id=user_id,
-                title=title,
-                description=reviewed.description or candidate.source_excerpt,
-                starts_at=starts_at,
-                all_day=all_day,
-                start_date=start_date,
-                end_date=end_date,
-                category_id=_category_id(db, reviewed.category),
-                origin_syllabus_id=syllabus.id,
-                origin_candidate_id=candidate.id,
-                origin_version_id=candidate.version_id or version_id,
-                origin_page=candidate.source_page,
-                origin_excerpt=candidate.source_excerpt,
-            )
-            db.add(event)
-            db.flush()
-        else:
-            if reviewed.title is not None:
-                event.title = title
-            if reviewed.starts_at is not None or reviewed.all_day:
-                event.starts_at = starts_at
-                event.all_day = all_day
-                event.start_date = start_date
-                event.end_date = end_date
-            if reviewed.description is not None:
-                event.description = reviewed.description
-            if reviewed.category is not None:
-                event.category_id = _category_id(db, reviewed.category)
-        if version is None or (version.author_id == user_id and version.visibility == "privada"):
-            if reviewed.kind is not None:
-                candidate.kind = reviewed.kind
-            candidate.status = "confirmado"
-        saved = ImportItem(
+    for entry in prepared:
+        reviewed, candidate = entry[0], entry[1]
+        event, result = _upsert_sqlite_confirmed_event(db, syllabus, version, version_id, user_id, entry)
+        db.add(ImportItem(
             operation_id=operation.id,
             candidate_id=candidate.id,
             event_id=event.id,
             result=result,
             candidate_type=reviewed.kind,
-        )
-        db.add(saved)
+        ))
         rows.append({
             "candidato_id": candidate.id,
             "evento_id": event.id,
@@ -400,7 +462,7 @@ def _confirm_sqlite(syllabus_id: UUID, payload: ConfirmSyllabusRequest, user_id:
             "tipo_revisado": reviewed.kind,
         })
     if syllabus.user_id == user_id:
-        _auto_share_version_if_eligible(db, syllabus, version, candidates_count=len(prepared), initial_only=True)
+        _auto_share_version_if_eligible(syllabus, version, candidates_count=len(prepared), initial_only=True)
     db.commit()
     return _confirmation_response(db, syllabus_id, user_id, operation.id, rows, payload.candidates, repeated=False)
 
@@ -434,7 +496,7 @@ def _candidate_read(
     )
 
 
-@router.get("", response_model=SyllabusListResponse, summary="Lista planos do usuário")
+@router.get("", summary="Lista planos do usuário")
 def list_syllabi(
     offering_id: UUID | None = Query(None),
     limit: int = Query(default=20, ge=1, le=100),
@@ -463,7 +525,6 @@ def list_syllabi(
 
 @router.post(
     "/upload",
-    response_model=SyllabusUploadResponse,
     status_code=status.HTTP_202_ACCEPTED,
     summary="Upload e rastreamento de plano de ensino em PDF",
 )
@@ -526,7 +587,17 @@ def get_syllabus_text(syllabus_id: UUID, response: Response, current_user: Curre
     return preview(owned_plan(db, current_user.id, syllabus_id))
 
 
-@router.post("/{syllabus_id}/extractions", response_model=SyllabusUploadResponse, status_code=202)
+@router.post(
+    "/{syllabus_id}/extractions",
+    response_model=SyllabusUploadResponse,
+    status_code=202,
+    responses={
+        404: {"description": _PLAN_NOT_FOUND},
+        409: {"description": "Texto preparado inválido ou limite atingido"},
+        422: {"description": "Autorização inválida ou texto com dados pessoais"},
+        503: {"description": "Serviço de extração indisponível"},
+    },
+)
 def authorize_syllabus_text(syllabus_id: UUID, payload: ExtractionAuthorization,
                             current_user: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     plan = owned_plan(db, current_user.id, syllabus_id, lock=True)
@@ -541,10 +612,109 @@ def authorize_syllabus_text(syllabus_id: UUID, payload: ExtractionAuthorization,
         raise HTTPException(503, "Não foi possível registrar a autorização. Tente novamente.") from None
 
 
+def _load_candidate_import_state(
+    db: Session, user_id: UUID, candidates: list[SyllabusCandidate], *, is_owner: bool
+) -> tuple[dict[UUID, tuple[str, UUID | None, str | None]], set[UUID]]:
+    if not candidates:
+        return {}, set()
+    candidate_ids = [candidate.id for candidate in candidates]
+    if not is_owner:
+        decisions = db.execute(
+            select(ImportItem.candidate_id, ImportItem.result, ImportItem.event_id, ImportItem.candidate_type)
+            .join(ImportOperation, ImportOperation.id == ImportItem.operation_id)
+            .where(
+                ImportOperation.user_id == user_id,
+                ImportItem.candidate_id.in_(candidate_ids),
+            )
+            .order_by(ImportOperation.created_at.desc())
+        ).all()
+        own_imports: dict[UUID, tuple[str, UUID | None, str | None]] = {}
+        for candidate_id, result, event_id, kind in decisions:
+            own_imports.setdefault(candidate_id, (result, event_id, kind))
+        return own_imports, set()
+    active_owner_events = set(
+        db.scalars(
+            select(PersonalEvent.origin_candidate_id).where(
+                PersonalEvent.user_id == user_id,
+                PersonalEvent.origin_candidate_id.in_(candidate_ids),
+            )
+        ).all()
+    )
+    return {}, active_owner_events
+
+
+def _candidate_status_for_viewer(
+    candidate: SyllabusCandidate,
+    *,
+    is_owner: bool,
+    own_imports: dict[UUID, tuple[str, UUID | None, str | None]],
+    active_owner_events: set[UUID],
+) -> tuple[str | None, str | None]:
+    if not is_owner:
+        imported = own_imports.get(candidate.id, (None, None, None))
+        status_override = "confirmado" if imported[1] is not None else "pendente"
+        return status_override, imported[2]
+    if candidate.id in active_owner_events:
+        return "confirmado", None
+    return ("pendente" if candidate.status == "confirmado" else None), None
+
+
+def _wake_pending_owner_worker(syllabus: Syllabus, *, is_owner: bool) -> None:
+    if not is_owner or syllabus.status != "pendente" or syllabus.authorized_at is None:
+        return
+    next_at = syllabus.next_attempt_at
+    if next_at is not None and next_at.tzinfo is None:
+        next_at = next_at.replace(tzinfo=timezone.utc)
+    if next_at is None or next_at <= utcnow():
+        spawn_worker_drain()
+
+
+def _owner_syllabus_detail_fields(syllabus: Syllabus) -> dict:
+    return {
+        "fileName": syllabus.file_name,
+        "fileSize": syllabus.file_size,
+        "extractedEventsCount": syllabus.extracted_events_count,
+        "errorMessage": syllabus.error_message,
+        "errorCode": syllabus.erro_codigo,
+        "pageCount": syllabus.paginas,
+        "attempts": syllabus.execucao_atual,
+        "processingStartedAt": syllabus.processamento_iniciado_em,
+        "processedAt": syllabus.processado_em,
+        "processingDurationMs": syllabus.processing_duration_ms,
+        "totalDurationMs": duration_ms(syllabus.queued_at or syllabus.created_at, syllabus.processado_em),
+        "authorizationRequired": syllabus.authorization_required,
+        "preparedTextAvailable": bool(syllabus.prepared_pages),
+        "preparationDurationMs": syllabus.preparation_duration_ms,
+        "redactedCount": syllabus.redacted_count,
+        "reviewDurationMs": duration_ms(syllabus.created_at, syllabus.authorized_at),
+    }
+
+
+def _viewer_syllabus_detail_fields(candidates_count: int) -> dict:
+    return {
+        "fileName": None,
+        "fileSize": None,
+        "extractedEventsCount": candidates_count,
+        "errorMessage": None,
+        "errorCode": None,
+        "pageCount": None,
+        "attempts": 0,
+        "processingStartedAt": None,
+        "processedAt": None,
+        "processingDurationMs": None,
+        "totalDurationMs": None,
+        "authorizationRequired": False,
+        "preparedTextAvailable": False,
+        "preparationDurationMs": None,
+        "redactedCount": None,
+        "reviewDurationMs": None,
+    }
+
+
 @router.get(
     "/{syllabus_id}",
-    response_model=SyllabusDetailResponse,
     summary="Consulta o status e dados de rastreamento do plano de ensino",
+    responses={404: {"description": _PLAN_NOT_FOUND}, 503: {"description": "Falha ao verificar acesso"}},
 )
 def get_syllabus_status(
     syllabus_id: UUID,
@@ -555,13 +725,13 @@ def get_syllabus_status(
     syllabus = db.get(Syllabus, syllabus_id)
 
     if not syllabus or syllabus.submission_deleted_at is not None:
-        raise HTTPException(status_code=404, detail="Plano de ensino não encontrado.")
+        raise HTTPException(status_code=404, detail=_PLAN_NOT_FOUND)
 
     is_owner = syllabus.user_id == current_user.id
     version_id = syllabus.approved_version_id
     version = db.get(SyllabusVersion, version_id) if version_id is not None else None
     if not _can_read_version(db, current_user.id, syllabus, version):
-        raise HTTPException(status_code=404, detail="Plano de ensino não encontrado.")
+        raise HTTPException(status_code=404, detail=_PLAN_NOT_FOUND)
 
     candidate_query = select(SyllabusCandidate).where(SyllabusCandidate.syllabus_id == syllabus.id)
     if version_id is not None:
@@ -570,91 +740,71 @@ def get_syllabus_status(
         candidate_query.order_by(SyllabusCandidate.source_page.asc(), SyllabusCandidate.id.asc())
     ).all()
     if is_owner and _auto_share_version_if_eligible(
-        db, syllabus, version, candidates_count=len(candidates), initial_only=True
+        syllabus, version, candidates_count=len(candidates), initial_only=True
     ):
         db.commit()
-    own_imports: dict[UUID, tuple[str, UUID | None, str | None]] = {}
-    active_owner_events: set[UUID] = set()
-    if not is_owner and candidates:
-        candidate_ids = [candidate.id for candidate in candidates]
-        decisions = db.execute(
-            select(ImportItem.candidate_id, ImportItem.result, ImportItem.event_id, ImportItem.candidate_type)
-            .join(ImportOperation, ImportOperation.id == ImportItem.operation_id)
-            .where(
-                ImportOperation.user_id == current_user.id,
-                ImportItem.candidate_id.in_(candidate_ids),
-            )
-            .order_by(ImportOperation.created_at.desc())
-        ).all()
-        for candidate_id, result, event_id, kind in decisions:
-            own_imports.setdefault(candidate_id, (result, event_id, kind))
-    elif is_owner and candidates:
-        candidate_ids = [candidate.id for candidate in candidates]
-        active_owner_events = set(
-            db.scalars(
-                select(PersonalEvent.origin_candidate_id).where(
-                    PersonalEvent.user_id == current_user.id,
-                    PersonalEvent.origin_candidate_id.in_(candidate_ids),
-                )
-            ).all()
-        )
-    if is_owner and syllabus.status == "pendente" and syllabus.authorized_at is not None:
-        next_at = syllabus.next_attempt_at
-        if next_at is not None and next_at.tzinfo is None:
-            next_at = next_at.replace(tzinfo=timezone.utc)
-        if next_at is None or next_at <= utcnow():
-            spawn_worker_drain()
+    own_imports, active_owner_events = _load_candidate_import_state(
+        db, current_user.id, candidates, is_owner=is_owner
+    )
+    _wake_pending_owner_worker(syllabus, is_owner=is_owner)
+
+    candidate_items = [
+        _build_candidate_item(candidate, is_owner=is_owner, own_imports=own_imports, active_owner_events=active_owner_events)
+        for candidate in candidates
+    ]
+    detail_fields = _owner_syllabus_detail_fields(syllabus) if is_owner else _viewer_syllabus_detail_fields(len(candidates))
 
     return SyllabusDetailResponse(
         id=syllabus.id,
         offeringId=syllabus.offering_id,
         userId=syllabus.user_id,
-        fileName=syllabus.file_name if is_owner else None,
-        fileSize=syllabus.file_size if is_owner else None,
         fileType=syllabus.file_type,
         status=syllabus.status,
-        extractedEventsCount=syllabus.extracted_events_count if is_owner else len(candidates),
-        errorMessage=syllabus.error_message if is_owner else None,
-        errorCode=syllabus.erro_codigo if is_owner else None,
-        pageCount=syllabus.paginas if is_owner else None,
-        attempts=syllabus.execucao_atual if is_owner else 0,
-        processingStartedAt=syllabus.processamento_iniciado_em if is_owner else None,
-        processedAt=syllabus.processado_em if is_owner else None,
-        processingDurationMs=syllabus.processing_duration_ms if is_owner else None,
-        totalDurationMs=duration_ms(syllabus.queued_at or syllabus.created_at, syllabus.processado_em) if is_owner else None,
-        authorizationRequired=syllabus.authorization_required if is_owner else False,
-        preparedTextAvailable=bool(syllabus.prepared_pages) if is_owner else False,
-        preparationDurationMs=syllabus.preparation_duration_ms if is_owner else None,
-        redactedCount=syllabus.redacted_count if is_owner else None,
-        reviewDurationMs=duration_ms(syllabus.created_at, syllabus.authorized_at) if is_owner else None,
         disciplina=syllabus.disciplina,
         turma=syllabus.turma,
         ano=syllabus.ano,
         semestre=syllabus.semestre,
         createdAt=syllabus.created_at,
-        candidates=[
-            _candidate_read(
-                candidate,
-                status_override=(
-                    ("confirmado" if own_imports.get(candidate.id, (None, None, None))[1] is not None else "pendente")
-                    if not is_owner
-                    else (
-                        "confirmado"
-                        if candidate.id in active_owner_events
-                        else ("pendente" if candidate.status == "confirmado" else None)
-                    )
-                ),
-                kind_override=own_imports.get(candidate.id, (None, None, None))[2] if not is_owner else None,
-            )
-            for candidate in candidates
-        ],
+        candidates=candidate_items,
+        **detail_fields,
     )
+
+
+def _build_candidate_item(
+    candidate: SyllabusCandidate,
+    *,
+    is_owner: bool,
+    own_imports: dict,
+    active_owner_events: dict,
+) -> SyllabusCandidateRead:
+    status_override, kind_override = _candidate_status_for_viewer(
+        candidate, is_owner=is_owner, own_imports=own_imports, active_owner_events=active_owner_events
+    )
+    return _candidate_read(candidate, status_override=status_override, kind_override=kind_override)
+
+
+def _resolve_confirm_version(
+    db: Session, syllabus: Syllabus, payload: ConfirmSyllabusRequest
+) -> tuple[UUID | None, SyllabusVersion | None]:
+    version_id = payload.version_id or syllabus.approved_version_id
+    if payload.version_id is not None:
+        version = db.get(SyllabusVersion, payload.version_id)
+        if version is None or version.syllabus_id != syllabus.id:
+            raise HTTPException(status_code=404, detail=_VERSION_NOT_FOUND)
+        return version_id, version
+    if version_id is None:
+        version_id = db.scalar(select(SyllabusCandidate.version_id).where(
+            SyllabusCandidate.syllabus_id == syllabus.id,
+            SyllabusCandidate.id == payload.candidates[0].candidate_id,
+        ))
+    version = db.get(SyllabusVersion, version_id) if version_id is not None else None
+    return version_id, version
 
 
 @router.post(
     "/{syllabus_id}/confirm",
-    response_model=ConfirmSyllabusResponse,
     summary="Confirma candidatos revisados na agenda pessoal",
+    responses=_RESPONSES_403_404_409_422_503,
 )
 def confirm_syllabus_candidates(
     syllabus_id: UUID,
@@ -665,27 +815,13 @@ def confirm_syllabus_candidates(
 ) -> ConfirmSyllabusResponse:
     syllabus = db.get(Syllabus, syllabus_id)
     if syllabus is None:
-        raise HTTPException(status_code=404, detail="Plano de ensino não encontrado.")
+        raise HTTPException(status_code=404, detail=_PLAN_NOT_FOUND)
 
-    version_id = payload.version_id or syllabus.approved_version_id
-    if payload.version_id is not None:
-        version = db.get(SyllabusVersion, payload.version_id)
-        if version is None or version.syllabus_id != syllabus_id:
-            raise HTTPException(status_code=404, detail="Versão do plano não encontrada.")
-    else:
-        if version_id is None:
-            version_id = db.scalar(select(SyllabusCandidate.version_id).where(
-                SyllabusCandidate.syllabus_id == syllabus_id,
-                SyllabusCandidate.id == payload.candidates[0].candidate_id,
-            ))
-        version = db.get(SyllabusVersion, version_id) if version_id is not None else None
-
+    version_id, version = _resolve_confirm_version(db, syllabus, payload)
     if not _can_read_version(db, current_user.id, syllabus, version):
-        raise HTTPException(status_code=404, detail="Plano de ensino não encontrado.")
-
+        raise HTTPException(status_code=404, detail=_PLAN_NOT_FOUND)
     if syllabus.status not in {"completed", "concluido"}:
-        raise HTTPException(status_code=409, detail="O plano ainda não está pronto para confirmação.")
-
+        raise HTTPException(status_code=409, detail=_PLAN_NOT_READY)
     if db.bind.dialect.name != "postgresql":
         return _confirm_sqlite(
             syllabus_id, payload, current_user.id, idempotency_key, db, resolved_version_id=version_id
@@ -717,7 +853,7 @@ def confirm_syllabus_candidates(
         operation_id = UUID(str(result["operacao_id"]))
         if syllabus.user_id == current_user.id:
             _auto_share_version_if_eligible(
-                db, syllabus, version, candidates_count=len(payload.candidates), initial_only=True
+                syllabus, version, candidates_count=len(payload.candidates), initial_only=True
             )
         db.commit()
     except DBAPIError as error:
@@ -754,7 +890,12 @@ def _delete_syllabus_content(db: Session, version_ids: list[UUID], candidate_fil
         db.execute(delete(SyllabusVersion).where(SyllabusVersion.id.in_(version_ids)))
 
 
-@router.delete("", status_code=status.HTTP_204_NO_CONTENT, summary="Exclui todos os envios do usuário")
+@router.delete(
+    "",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Exclui todos os envios do usuário",
+    responses={409: {"description": "Extração em andamento"}, 503: {"description": "Falha ao remover arquivos"}},
+)
 def delete_syllabus_submissions(
     current_user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -808,6 +949,7 @@ def delete_syllabus_submissions(
     "/{syllabus_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Remove um plano privado do usuário e suas datas extraídas",
+    responses={404: {"description": _PLAN_NOT_FOUND}, 409: {"description": "Estado do plano impede remoção"}},
 )
 def delete_syllabus(
     syllabus_id: UUID,
@@ -820,7 +962,7 @@ def delete_syllabus(
         ).with_for_update()
     )
     if syllabus is None:
-        raise HTTPException(status_code=404, detail="Plano de ensino não encontrado.")
+        raise HTTPException(status_code=404, detail=_PLAN_NOT_FOUND)
     if syllabus.status == "processando":
         raise HTTPException(
             status_code=409,
@@ -866,6 +1008,7 @@ def delete_syllabus(
     "/{syllabus_id}/candidates/{candidate_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Descarta um candidato de um plano privado",
+    responses={404: {"description": "Plano ou candidato não encontrado"}, 409: {"description": "Estado impede descarte"}},
 )
 def discard_syllabus_candidate(
     syllabus_id: UUID,
@@ -879,7 +1022,7 @@ def discard_syllabus_candidate(
         ).with_for_update()
     )
     if syllabus is None:
-        raise HTTPException(status_code=404, detail="Plano de ensino não encontrado.")
+        raise HTTPException(status_code=404, detail=_PLAN_NOT_FOUND)
     if syllabus.status not in {"completed", "concluido"}:
         raise HTTPException(status_code=409, detail="Só é possível descartar candidatos de um plano concluído.")
     version_id = syllabus.approved_version_id
@@ -915,7 +1058,7 @@ def _get_syllabus_version(db: Session, syllabus_id: UUID, version_id: UUID) -> t
     syllabus = db.get(Syllabus, syllabus_id)
     version = db.get(SyllabusVersion, version_id)
     if syllabus is None or version is None or version.syllabus_id != syllabus_id:
-        raise HTTPException(status_code=404, detail="Versão do plano não encontrada.")
+        raise HTTPException(status_code=404, detail=_VERSION_NOT_FOUND)
     return syllabus, version
 
 
@@ -981,6 +1124,63 @@ def _build_version_response(
     )
 
 
+def _next_candidate_order(idx: int, orig: SyllabusCandidate | None, used_orders: set[int]) -> int:
+    if orig is not None and orig.order is not None and orig.order not in used_orders:
+        used_orders.add(orig.order)
+        return orig.order
+    candidate_order = idx
+    while candidate_order in used_orders:
+        candidate_order += 1
+    used_orders.add(candidate_order)
+    return candidate_order
+
+
+def _resolve_revision_schedule(item: RevisionCandidateInput, brasilia_tz: timezone):
+    if item.starts_at is not None:
+        starts_at = item.starts_at
+        if starts_at.tzinfo is None:
+            starts_at = starts_at.replace(tzinfo=timezone.utc)
+        local_dt = starts_at.astimezone(brasilia_tz)
+        return starts_at, item.suggested_date or local_dt.date(), item.suggested_time or local_dt.time().replace(tzinfo=None)
+    if item.suggested_date is not None:
+        starts_at = (
+            datetime.combine(item.suggested_date, item.suggested_time, tzinfo=brasilia_tz)
+            if item.suggested_time is not None
+            else None
+        )
+        return starts_at, item.suggested_date, item.suggested_time
+    return None, None, None
+
+
+def _build_revision_candidate(
+    *,
+    syllabus_id: UUID,
+    new_version_id: UUID,
+    item: RevisionCandidateInput,
+    orig: SyllabusCandidate | None,
+    order: int,
+    brasilia_tz: timezone,
+) -> SyllabusCandidate:
+    starts_at, suggested_date, suggested_time = _resolve_revision_schedule(item, brasilia_tz)
+    return SyllabusCandidate(
+        syllabus_id=syllabus_id,
+        version_id=new_version_id,
+        order=order,
+        title=item.title,
+        kind=item.kind or (orig.kind if orig else None),
+        starts_at=starts_at,
+        data_sugerida=suggested_date,
+        hora_sugerida=suggested_time,
+        ambiguous=item.ambiguous,
+        campos_ambiguos=list(item.ambiguous_fields),
+        source_page=orig.source_page if item.source_page is None and orig else item.source_page,
+        source_excerpt=orig.source_excerpt if item.source_excerpt is None and orig else item.source_excerpt,
+        status="pendente",
+        processing_version=orig.processing_version if orig else None,
+        provider=orig.provider if orig else None,
+    )
+
+
 def _populate_revision_candidates(
     db: Session,
     *,
@@ -1000,61 +1200,22 @@ def _populate_revision_candidates(
     used_orders: set[int] = set()
     for idx, item in enumerate(candidate_inputs):
         orig = origin_candidates.get(item.candidate_id) if item.candidate_id else None
-        order = orig.order if orig is not None and orig.order is not None and orig.order not in used_orders else None
-        if order is None:
-            candidate_order = idx
-            while candidate_order in used_orders:
-                candidate_order += 1
-            order = candidate_order
-        used_orders.add(order)
-
-        starts_at = item.starts_at
-        if starts_at is not None:
-            if starts_at.tzinfo is None:
-                starts_at = starts_at.replace(tzinfo=timezone.utc)
-            local_dt = starts_at.astimezone(brasilia_tz)
-            suggested_date = item.suggested_date or local_dt.date()
-            suggested_time = item.suggested_time or local_dt.time().replace(tzinfo=None)
-        elif item.suggested_date is not None:
-            suggested_date = item.suggested_date
-            suggested_time = item.suggested_time
-            starts_at = (
-                datetime.combine(suggested_date, suggested_time, tzinfo=brasilia_tz)
-                if suggested_time is not None
-                else None
-            )
-        else:
-            suggested_date = None
-            suggested_time = None
-
-        db.add(
-            SyllabusCandidate(
-                syllabus_id=syllabus_id,
-                version_id=new_version_id,
-                order=order,
-                title=item.title,
-                kind=item.kind or (orig.kind if orig else None),
-                starts_at=starts_at,
-                data_sugerida=suggested_date,
-                hora_sugerida=suggested_time,
-                ambiguous=item.ambiguous,
-                campos_ambiguos=list(item.ambiguous_fields),
-                source_page=item.source_page if item.source_page is not None else (orig.source_page if orig else None),
-                source_excerpt=(
-                    item.source_excerpt if item.source_excerpt is not None else (orig.source_excerpt if orig else None)
-                ),
-                status="pendente",
-                processing_version=orig.processing_version if orig else None,
-                provider=orig.provider if orig else None,
-            )
-        )
+        order = _next_candidate_order(idx, orig, used_orders)
+        db.add(_build_revision_candidate(
+            syllabus_id=syllabus_id,
+            new_version_id=new_version_id,
+            item=item,
+            orig=orig,
+            order=order,
+            brasilia_tz=brasilia_tz,
+        ))
     db.flush()
 
 
 @router.get(
     "/{syllabus_id}/versions",
-    response_model=SyllabusVersionListResponse,
     summary="Lista versões autorizadas de um plano de ensino",
+    responses={404: {"description": _PLAN_NOT_FOUND}, 503: {"description": "Falha ao verificar acesso"}},
 )
 def list_syllabus_versions(
     syllabus_id: UUID,
@@ -1063,7 +1224,7 @@ def list_syllabus_versions(
 ) -> SyllabusVersionListResponse:
     syllabus = db.get(Syllabus, syllabus_id)
     if syllabus is None:
-        raise HTTPException(status_code=404, detail="Plano de ensino não encontrado.")
+        raise HTTPException(status_code=404, detail=_PLAN_NOT_FOUND)
     all_versions = db.scalars(
         select(SyllabusVersion)
         .where(SyllabusVersion.syllabus_id == syllabus_id)
@@ -1071,7 +1232,7 @@ def list_syllabus_versions(
     ).all()
     readable = [v for v in all_versions if _can_read_version(db, current_user.id, syllabus, v)]
     if not readable and syllabus.user_id != current_user.id:
-        raise HTTPException(status_code=404, detail="Plano de ensino não encontrado.")
+        raise HTTPException(status_code=404, detail=_PLAN_NOT_FOUND)
     return SyllabusVersionListResponse(
         syllabusId=syllabus.id,
         offeringId=syllabus.offering_id,
@@ -1084,8 +1245,8 @@ def list_syllabus_versions(
 
 @router.get(
     "/{syllabus_id}/versions/{version_id}",
-    response_model=VersionStatusResponse,
     summary="Consulta os detalhes e avaliações de uma versão autorizada",
+    responses={404: {"description": _VERSION_NOT_FOUND}, 503: {"description": "Falha ao verificar acesso"}},
 )
 def get_syllabus_version(
     syllabus_id: UUID,
@@ -1095,14 +1256,14 @@ def get_syllabus_version(
 ) -> VersionStatusResponse:
     syllabus, version = _get_syllabus_version(db, syllabus_id, version_id)
     if not _can_read_version(db, current_user.id, syllabus, version):
-        raise HTTPException(status_code=404, detail="Versão do plano não encontrada.")
+        raise HTTPException(status_code=404, detail=_VERSION_NOT_FOUND)
     return _build_version_response(db, syllabus, version, current_user.id)
 
 
 @router.put(
     "/{syllabus_id}/versions/{version_id}/sharing",
-    response_model=VersionStatusResponse,
     summary="Compartilha voluntariamente uma versão do plano com os seguidores da turma",
+    responses=_RESPONSES_403_404_409_422_503,
 )
 def share_syllabus_version(
     syllabus_id: UUID,
@@ -1140,8 +1301,8 @@ def share_syllabus_version(
 
 @router.delete(
     "/{syllabus_id}/versions/{version_id}/sharing",
-    response_model=VersionStatusResponse,
     summary="Retira o compartilhamento de uma versão",
+    responses=_RESPONSES_403_404_409_422_503,
 )
 def withdraw_syllabus_version(
     syllabus_id: UUID,
@@ -1175,32 +1336,22 @@ def withdraw_syllabus_version(
     return _build_version_response(db, syllabus, version, current_user.id)
 
 
-@router.post(
-    "/{syllabus_id}/versions",
-    response_model=VersionStatusResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Cria uma nova versão revisada do plano",
-)
-def create_syllabus_revision(
-    syllabus_id: UUID,
-    payload: CreateRevisionRequest,
-    current_user: CurrentUser = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> VersionStatusResponse:
+def _resolve_revision_origin(
+    db: Session, syllabus_id: UUID, payload: CreateRevisionRequest, current_user: CurrentUser
+) -> tuple[Syllabus, SyllabusVersion, str]:
     syllabus = db.get(Syllabus, syllabus_id)
     if syllabus is None:
-        raise HTTPException(status_code=404, detail="Plano de ensino não encontrado.")
+        raise HTTPException(status_code=404, detail=_PLAN_NOT_FOUND)
     source_id = payload.source_version_id or syllabus.approved_version_id
     if source_id is None:
         raise HTTPException(status_code=404, detail="Versão de origem não encontrada.")
     _, origin = _get_syllabus_version(db, syllabus_id, source_id)
-
     # Papel de professor ou admin nunca dá acesso a versões privadas de outra conta.
     if origin.author_id != current_user.id and origin.visibility != "compartilhada":
-        raise HTTPException(status_code=404, detail="Versão do plano não encontrada.")
+        raise HTTPException(status_code=404, detail=_VERSION_NOT_FOUND)
 
     author_role = db.scalar(select(Profile.papel).where(Profile.id == current_user.id)) or current_user.role or "student"
-    if origin.author_id != current_user.id and not (
+    can_follow_revise = (
         origin.visibility == "compartilhada"
         and (
             author_role in ("professor", "admin")
@@ -1209,118 +1360,166 @@ def create_syllabus_revision(
                 and db.get(ClassFollow, (current_user.id, syllabus.offering_id)) is not None
             )
         )
-    ):
+    )
+    if origin.author_id != current_user.id and not can_follow_revise:
         raise HTTPException(status_code=403, detail="Siga a turma para revisar esta versão.")
-
     if syllabus.status not in {"completed", "concluido"}:
         raise HTTPException(status_code=409, detail="O plano ainda não terminou de ser processado.")
+    return syllabus, origin, author_role
 
-    should_share = payload.share or (payload.candidates is not None and syllabus.offering_id is not None)
 
-    if db.bind.dialect.name == "postgresql":
-        try:
-            new_id = db.scalar(
-                text("select (public.criar_revisao(:actor_id, :source_id)).id"),
-                {"actor_id": current_user.id, "source_id": origin.id},
-            )
-            new_version = db.get(SyllabusVersion, new_id)
-            if payload.candidates is not None:
-                _populate_revision_candidates(
-                    db,
-                    syllabus_id=syllabus_id,
-                    new_version_id=new_version.id,
-                    origin_id=origin.id,
-                    candidate_inputs=payload.candidates,
-                )
-            if should_share:
-                db.execute(
-                    text("select (public.compartilhar_versao(:actor_id, :version_id)).id"),
-                    {"actor_id": current_user.id, "version_id": new_version.id},
-                )
-            if syllabus.user_id == current_user.id and origin.id == syllabus.approved_version_id:
-                syllabus.approved_version_id = new_version.id
-            db.commit()
-            db.refresh(new_version)
-        except DBAPIError as error:
-            db.rollback()
-            raise _confirmation_error(error) from error
-    else:
-        next_number = (db.scalar(
-            select(func.max(SyllabusVersion.number)).where(SyllabusVersion.syllabus_id == syllabus_id)
-        ) or 0) + 1
-        inherits_provenance = bool(origin.institutional_provenance and author_role in ("professor", "admin"))
-        new_version = SyllabusVersion(
-            syllabus_id=syllabus_id,
-            number=next_number,
-            author_id=current_user.id,
-            author_role=author_role,
-            source_version_id=origin.id,
-            visibility="privada",
-            institutional_provenance=inherits_provenance,
-            institutional_source_url=origin.institutional_source_url if inherits_provenance else None,
-            provenance_validated_by=origin.provenance_validated_by if inherits_provenance else None,
-            provenance_validated_at=origin.provenance_validated_at if inherits_provenance else None,
+def _create_revision_postgres(
+    db: Session,
+    syllabus: Syllabus,
+    origin: SyllabusVersion,
+    payload: CreateRevisionRequest,
+    user_id: UUID,
+    *,
+    should_share: bool,
+) -> SyllabusVersion:
+    try:
+        new_id = db.scalar(
+            text("select (public.criar_revisao(:actor_id, :source_id)).id"),
+            {"actor_id": user_id, "source_id": origin.id},
         )
-        db.add(new_version)
-        db.flush()
-
+        new_version = db.get(SyllabusVersion, new_id)
         if payload.candidates is not None:
             _populate_revision_candidates(
                 db,
-                syllabus_id=syllabus_id,
+                syllabus_id=syllabus.id,
                 new_version_id=new_version.id,
                 origin_id=origin.id,
                 candidate_inputs=payload.candidates,
             )
-        else:
-            origin_candidates = db.scalars(
-                select(SyllabusCandidate)
-                .where(
-                    SyllabusCandidate.version_id == origin.id,
-                    SyllabusCandidate.status != "descartado",
-                )
-                .order_by(SyllabusCandidate.order.asc().nulls_last(), SyllabusCandidate.id.asc())
-            ).all()
-            for orig in origin_candidates:
-                db.add(
-                    SyllabusCandidate(
-                        syllabus_id=syllabus_id,
-                        version_id=new_version.id,
-                        order=orig.order,
-                        title=orig.title,
-                        kind=orig.kind,
-                        starts_at=orig.starts_at,
-                        data_sugerida=orig.data_sugerida,
-                        hora_sugerida=orig.hora_sugerida,
-                        ambiguous=orig.ambiguous,
-                        campos_ambiguos=list(orig.campos_ambiguos or []),
-                        source_page=orig.source_page,
-                        source_excerpt=orig.source_excerpt,
-                        status="pendente",
-                        processing_version=orig.processing_version,
-                        provider=orig.provider,
-                    )
-                )
-            db.flush()
-
         if should_share:
-            if syllabus.offering_id is None:
-                db.rollback()
-                raise HTTPException(status_code=409, detail="Associe o plano a uma turma antes de compartilhar.")
-            new_version.visibility = "compartilhada"
-            new_version.shared_at = utcnow()
-        if syllabus.user_id == current_user.id and origin.id == syllabus.approved_version_id:
+            db.execute(
+                text("select (public.compartilhar_versao(:actor_id, :version_id)).id"),
+                {"actor_id": user_id, "version_id": new_version.id},
+            )
+        if syllabus.user_id == user_id and origin.id == syllabus.approved_version_id:
             syllabus.approved_version_id = new_version.id
         db.commit()
         db.refresh(new_version)
+        return new_version
+    except DBAPIError as error:
+        db.rollback()
+        raise _confirmation_error(error) from error
 
+
+def _create_revision_sqlite(
+    db: Session,
+    syllabus: Syllabus,
+    origin: SyllabusVersion,
+    payload: CreateRevisionRequest,
+    user_id: UUID,
+    author_role: str,
+    *,
+    should_share: bool,
+) -> SyllabusVersion:
+    next_number = (db.scalar(
+        select(func.max(SyllabusVersion.number)).where(SyllabusVersion.syllabus_id == syllabus.id)
+    ) or 0) + 1
+    inherits_provenance = bool(origin.institutional_provenance and author_role in ("professor", "admin"))
+    new_version = SyllabusVersion(
+        syllabus_id=syllabus.id,
+        number=next_number,
+        author_id=user_id,
+        author_role=author_role,
+        source_version_id=origin.id,
+        visibility="privada",
+        institutional_provenance=inherits_provenance,
+        institutional_source_url=origin.institutional_source_url if inherits_provenance else None,
+        provenance_validated_by=origin.provenance_validated_by if inherits_provenance else None,
+        provenance_validated_at=origin.provenance_validated_at if inherits_provenance else None,
+    )
+    db.add(new_version)
+    db.flush()
+
+    if payload.candidates is not None:
+        _populate_revision_candidates(
+            db,
+            syllabus_id=syllabus.id,
+            new_version_id=new_version.id,
+            origin_id=origin.id,
+            candidate_inputs=payload.candidates,
+        )
+    else:
+        origin_candidates = db.scalars(
+            select(SyllabusCandidate)
+            .where(
+                SyllabusCandidate.version_id == origin.id,
+                SyllabusCandidate.status != "descartado",
+            )
+            .order_by(SyllabusCandidate.order.asc().nulls_last(), SyllabusCandidate.id.asc())
+        ).all()
+        for orig in origin_candidates:
+            db.add(
+                SyllabusCandidate(
+                    syllabus_id=syllabus.id,
+                    version_id=new_version.id,
+                    order=orig.order,
+                    title=orig.title,
+                    kind=orig.kind,
+                    starts_at=orig.starts_at,
+                    data_sugerida=orig.data_sugerida,
+                    hora_sugerida=orig.hora_sugerida,
+                    ambiguous=orig.ambiguous,
+                    campos_ambiguos=list(orig.campos_ambiguos or []),
+                    source_page=orig.source_page,
+                    source_excerpt=orig.source_excerpt,
+                    status="pendente",
+                    processing_version=orig.processing_version,
+                    provider=orig.provider,
+                )
+            )
+        db.flush()
+
+    if should_share:
+        if syllabus.offering_id is None:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Associe o plano a uma turma antes de compartilhar.")
+        new_version.visibility = "compartilhada"
+        new_version.shared_at = utcnow()
+    if syllabus.user_id == user_id and origin.id == syllabus.approved_version_id:
+        syllabus.approved_version_id = new_version.id
+    db.commit()
+    db.refresh(new_version)
+    return new_version
+
+
+@router.post(
+    "/{syllabus_id}/versions",
+    status_code=status.HTTP_201_CREATED,
+    summary="Cria uma nova versão revisada do plano",
+    responses=_RESPONSES_403_404_409_422_503,
+)
+def create_syllabus_revision(
+    syllabus_id: UUID,
+    payload: CreateRevisionRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> VersionStatusResponse:
+    syllabus, origin, author_role = _resolve_revision_origin(db, syllabus_id, payload, current_user)
+    should_share = payload.share or (payload.candidates is not None and syllabus.offering_id is not None)
+    if db.bind.dialect.name == "postgresql":
+        new_version = _create_revision_postgres(
+            db, syllabus, origin, payload, current_user.id, should_share=should_share
+        )
+    else:
+        new_version = _create_revision_sqlite(
+            db, syllabus, origin, payload, current_user.id, author_role, should_share=should_share
+        )
     return _build_version_response(db, syllabus, new_version, current_user.id)
 
 
 @router.put(
     "/{syllabus_id}/versions/{version_id}",
-    response_model=VersionStatusResponse,
     summary="Edita os candidatos de uma versão privada antes do compartilhamento",
+    responses={
+        403: {"description": "Apenas o autor edita a versão privada"},
+        404: {"description": _VERSION_NOT_FOUND},
+        409: {"description": "Versão compartilhada exige nova revisão"},
+    },
 )
 def update_private_version(
     syllabus_id: UUID,
@@ -1332,7 +1531,7 @@ def update_private_version(
     syllabus, version = _get_syllabus_version(db, syllabus_id, version_id)
     if version.author_id != current_user.id:
         if version.visibility != "compartilhada":
-            raise HTTPException(status_code=404, detail="Versão do plano não encontrada.")
+            raise HTTPException(status_code=404, detail=_VERSION_NOT_FOUND)
         raise HTTPException(status_code=403, detail="Apenas o autor pode editar um rascunho de versão.")
     if version.visibility == "compartilhada":
         raise HTTPException(
@@ -1354,8 +1553,8 @@ def update_private_version(
 
 @router.put(
     "/{syllabus_id}/versions/{version_id}/provenance",
-    response_model=VersionStatusResponse,
     summary="Valida a procedência institucional de uma versão compartilhada",
+    responses=_RESPONSES_403_404_409_422_503,
 )
 def validate_version_institutional_provenance(
     syllabus_id: UUID,
@@ -1402,8 +1601,6 @@ def _normalize_vote_value(raw: str) -> str:
 def _cast_votes(
     db: Session,
     *,
-    syllabus: Syllabus,
-    version: SyllabusVersion,
     targets: list[SyllabusCandidate],
     current_user_id: UUID,
     vote_value: str,
@@ -1433,8 +1630,8 @@ def _cast_votes(
 
 @router.put(
     "/{syllabus_id}/versions/{version_id}/candidates/{candidate_id}/vote",
-    response_model=CandidateVoteSummaryRead,
     summary="Registra ou atualiza o voto único do usuário sobre um candidato compartilhado",
+    responses=_RESPONSES_403_404_409_422_503,
 )
 def vote_syllabus_candidate(
     syllabus_id: UUID,
@@ -1464,8 +1661,6 @@ def vote_syllabus_candidate(
     vote_value = _normalize_vote_value(payload.value)
     _cast_votes(
         db,
-        syllabus=syllabus,
-        version=version,
         targets=[candidate],
         current_user_id=current_user.id,
         vote_value=vote_value,
@@ -1486,8 +1681,8 @@ def vote_syllabus_candidate(
 
 @router.put(
     "/{syllabus_id}/versions/{version_id}/vote",
-    response_model=VoteVersionResponse,
     summary="Registra ou atualiza voto em uma versão compartilhada",
+    responses=_RESPONSES_403_404_409_422_503,
 )
 def vote_syllabus_version(
     syllabus_id: UUID,
@@ -1519,8 +1714,6 @@ def vote_syllabus_version(
     vote_value = _normalize_vote_value(payload.value)
     _cast_votes(
         db,
-        syllabus=syllabus,
-        version=version,
         targets=targets,
         current_user_id=current_user.id,
         vote_value=vote_value,
@@ -1544,8 +1737,8 @@ def vote_syllabus_version(
 
 @router.get(
     "/{syllabus_id}/versions/{version_id}/votes",
-    response_model=VersionVotesResponse,
     summary="Consulta o resumo de votos e divergências de uma versão",
+    responses=_RESPONSES_403_404_409_422_503,
 )
 def get_syllabus_version_votes(
     syllabus_id: UUID,
@@ -1631,6 +1824,10 @@ def get_syllabus_version_votes(
     "/{syllabus_id}/versions/{version_id}/candidates/{candidate_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Retira um evento/candidato de uma versão do plano",
+    responses={
+        403: {"description": "Apenas autor ou administrador pode retirar avaliação"},
+        404: {"description": "Versão ou avaliação não encontrada"},
+    },
 )
 def withdraw_version_candidate(
     syllabus_id: UUID,

@@ -16,7 +16,7 @@ export function TextCapacity({ size }) {
     </div>
     <progress aria-label="Capacidade do texto usada" aria-valuetext={exceeded ? `${percent}% — limite excedido` : undefined}
       max={100} value={Math.min(percent, 100)} />
-    {exceeded && <span className="semester-capacity-message" role="status">Limite excedido. Reduza o texto.</span>}
+    {exceeded && <output className="semester-capacity-message">Limite excedido. Reduza o texto.</output>}
   </div>;
 }
 
@@ -31,28 +31,30 @@ export default function SemesterExtraction({ plan, onClose }) {
   const redactedCount = data?.redactedCount ?? 0;
   const blocked = workspace.confirming || loading || !!error || active || authorization.busy || authorization.uncertain ||
     !data?.providerAvailable;
+  const idleButtonLabel = reprocess ? 'Iniciar nova análise' : 'Iniciar extração';
+  const submitLabel = authorization.busy ? 'Iniciando…' : idleButtonLabel;
 
   return <section className="semester-section semester-preview" aria-labelledby="semester-extraction-title">
     <header className="semester-section-heading">
       <div><h2 id="semester-extraction-title" tabIndex={-1}>{reprocess ? 'Nova análise' : 'Extrair avaliações'}</h2><p>{plan.disciplina || plan.fileName}</p></div>
       <button className="manage-button" type="button" onClick={onClose}>Voltar às avaliações</button>
     </header>
-    {loading && <p role="status">Verificando disponibilidade da extração…</p>}
+    {loading && <output>Verificando disponibilidade da extração…</output>}
     <Feedback error={error?.message} onRetry={retry} />
     <Feedback error={authorization.error} />
     {authorization.uncertain && <button className="manage-button" onClick={() => workspace.checkAuthorization(id)}>Consultar andamento</button>}
     {data && <>
       <p id="semester-privacy">Ao iniciar, você autoriza o envio do texto sanitizado ao {data.provider} para identificar as avaliações.</p>
-      {redactedCount > 0 && <p role="status">
+      {redactedCount > 0 && <output>
         {redactedCount === 1
           ? 'A preparação automática mascarou 1 ocorrência de dados pessoais.'
           : `A preparação automática mascarou ${redactedCount} ocorrências de dados pessoais.`}
-      </p>}
-      {!data.providerAvailable && <p role="status">A extração está indisponível no momento.</p>}
-      {active ? <p role="status">A análise segue em segundo plano.</p> :
+      </output>}
+      {!data.providerAvailable && <output>A extração está indisponível no momento.</output>}
+      {active ? <output>A análise segue em segundo plano.</output> :
         <button className="manage-button primary" type="button" aria-describedby="semester-privacy" disabled={blocked}
           onClick={() => workspace.authorize(id, data.pages, reprocess)}>
-          {authorization.busy ? 'Iniciando…' : reprocess ? 'Iniciar nova análise' : 'Iniciar extração'}
+          {submitLabel}
         </button>}
     </>}
   </section>;

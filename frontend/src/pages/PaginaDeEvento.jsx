@@ -22,6 +22,290 @@ function createClickId() {
   });
 }
 
+function resolveOrganizerInfo(eventoCarregado, user, profile) {
+  if (eventoCarregado?.organizadorNome) {
+    return {
+      nome: eventoCarregado.organizadorNome,
+      foto: eventoCarregado.organizadorFoto,
+      iniciais: eventoCarregado.organizadorNome.charAt(0).toUpperCase(),
+    };
+  }
+  if (eventoCarregado?.fonte === 'agenda_unb_noticias' || eventoCarregado?.fonteUrl) {
+    return {
+      nome: 'Agenda UnB Notícias',
+      foto: '/Logo-AgendaUnB1.png',
+      iniciais: 'U',
+      isFonteInstitucional: true,
+    };
+  }
+  if (eventoCarregado?.criadoPorMim && user) {
+    const nome = profile?.nome_completo || user.user_metadata?.nome_completo || user.user_metadata?.full_name || user.user_metadata?.name || user.email || 'Organizador';
+    return {
+      nome,
+      foto: profile?.avatar_url || user.user_metadata?.avatar_url || user.user_metadata?.picture || null,
+      iniciais: nome.charAt(0).toUpperCase(),
+    };
+  }
+  return { nome: 'Comunidade UnB', foto: null, iniciais: 'U' };
+}
+
+function resolveFallbackSchedule(dataEvento) {
+  if (!dataEvento.data) return 'Data não informada';
+  const timeSuffix = dataEvento.horario ? ` · ${dataEvento.horario}` : '';
+  return `${dataEvento.data}${timeSuffix}`;
+}
+
+function resolveKindBadgeLabel(isPersonalEvent, salvoNaAgenda) {
+  if (isPersonalEvent) return 'Compromisso privado';
+  return salvoNaAgenda ? 'Público salvo na agenda' : 'Evento público';
+}
+
+function buildKeyedItems(items) {
+  const seenCounts = new Map();
+  return items.map(text => {
+    const count = (seenCounts.get(text) || 0) + 1;
+    seenCounts.set(text, count);
+    return { key: `${count}:${text.slice(0, 32)}`, text };
+  });
+}
+
+function EventDescriptionBlocks({ description, fonte, isDark }) {
+  const rawBlocks = description.split('\n\n').flatMap(block => (
+    fonte === 'agenda_unb_noticias' && !block.startsWith('- ') ? block.split('\n') : [block]
+  ));
+  const headingColor = isDark ? '#fff' : '#1a1a2e';
+  const textColor = isDark ? '#e2e8f0' : '#1e293b';
+
+  return buildKeyedItems(rawBlocks).map(({ key, text }) => {
+    if (text.startsWith('**')) {
+      return (
+        <h2 key={key} style={{
+          marginTop: '1.75rem',
+          marginBottom: '0.75rem',
+          fontWeight: 700,
+          fontSize: '1.2rem',
+          color: headingColor,
+          paddingBottom: '0.4rem',
+          borderBottom: '1px solid var(--border-color)',
+        }}>{text.replaceAll('**', '')}</h2>
+      );
+    }
+    if (text.startsWith('-')) {
+      const listItems = buildKeyedItems(text.split('\n'));
+      return (
+        <ul key={key} className="event-list" style={{ color: textColor }}>
+          {listItems.map(entry => (
+            <li key={entry.key} style={{ paddingLeft: '0.5rem', marginBottom: '0.75rem' }}>
+              {entry.text.replace('-', '').trim()}
+            </li>
+          ))}
+        </ul>
+      );
+    }
+    return <p key={key} style={{ color: textColor, fontSize: '1.05rem', lineHeight: '1.8' }}>{text}</p>;
+  });
+}
+
+function EventHeader({ evento, dataEvento, fonteUrl, kindBadgeLabel, isDark }) {
+  const titleColor = isDark ? '#fff' : '#1a1a2e';
+  const boxBackground = isDark ? 'rgba(0, 139, 255, 0.08)' : 'rgba(0, 139, 255, 0.06)';
+  const boxBorder = `1px solid ${isDark ? 'rgba(0, 139, 255, 0.2)' : 'rgba(0, 139, 255, 0.18)'}`;
+  const mutedCopyColor = isDark ? 'rgba(255, 255, 255, 0.75)' : 'rgba(26, 26, 46, 0.75)';
+
+  return (
+    <div className="event-header">
+      <div className="event-badges">
+        <span className="ds-section-label" style={{
+          background: 'rgba(0, 139, 255, 1)',
+          color: '#fff',
+          borderColor: 'transparent',
+          boxShadow: '0 4px 15px rgba(0, 139, 255, 0.35)',
+        }}>{evento.categoria}</span>
+        <span className="ds-section-label campus-badge">{kindBadgeLabel}</span>
+        {evento.campus && (
+          <span className="ds-section-label campus-badge" style={{
+            color: isDark ? 'rgba(255,255,255,0.8)' : 'rgba(26,26,46,0.8)',
+            borderColor: isDark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.15)',
+            background: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)',
+          }}>{evento.campus}</span>
+        )}
+        {dataEvento.diaInteiro && (
+          <span className="ds-section-label campus-badge">Dia inteiro</span>
+        )}
+      </div>
+      <h1 className="event-title" style={{
+        color: titleColor,
+        textShadow: isDark ? '0 0 30px rgba(0,139,255,0.25)' : 'none',
+        fontSize: 'clamp(2.5rem, 5vw, 4rem)',
+        lineHeight: 1.1,
+        letterSpacing: '-0.02em',
+        marginBottom: '2.5rem',
+      }}>{evento.titulo}</h1>
+
+      <div className="event-organizer-box" style={{ borderColor: isDark ? 'rgba(0, 139, 255, 0.15)' : 'rgba(0, 139, 255, 0.2)' }}>
+        <div className="organizer-avatar">
+          {evento.organizador.foto ? (
+            <img
+              src={evento.organizador.foto}
+              alt={evento.organizador.nome}
+              style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }}
+            />
+          ) : (
+            evento.organizador.iniciais
+          )}
+        </div>
+        <div className="organizer-info">
+          <span className="org-label" style={{ color: isDark ? '#b0bfd0' : '#475569' }}>
+            {evento.organizador.isFonteInstitucional ? 'Fonte Oficial' : 'Organizado por'}
+          </span>
+          <span className="org-name" style={{ color: titleColor, fontSize: '1.1rem' }}>{evento.organizador.nome}</span>
+        </div>
+      </div>
+
+      {dataEvento.origem && (
+        <div
+          className="event-provenance-box"
+          style={{
+            marginTop: '1rem',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '8px 16px',
+            borderRadius: '12px',
+            background: boxBackground,
+            border: boxBorder,
+            fontSize: '0.95rem',
+          }}
+        >
+          <span className="material-symbols-outlined icon-blue" style={{ fontSize: '1.2rem' }}>description</span>
+          <span style={{ color: mutedCopyColor }}>
+            Importado de plano de ensino
+            {dataEvento.origem.page ? ` · Página ${dataEvento.origem.page}` : ''}
+            {dataEvento.origem.excerpt ? `: “${dataEvento.origem.excerpt}”` : ''}
+          </span>
+        </div>
+      )}
+
+      {fonteUrl && (
+        <div
+          className="event-provenance-box"
+          style={{
+            marginTop: '1rem',
+            marginBottom: '1rem',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '8px 16px',
+            borderRadius: '12px',
+            background: boxBackground,
+            border: boxBorder,
+            fontSize: '0.95rem',
+          }}
+        >
+          <span className="material-symbols-outlined icon-blue" style={{ fontSize: '1.2rem' }}>verified</span>
+          <span style={{ color: mutedCopyColor }}>
+            Origem institucional:{' '}
+            <a
+              href={fonteUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: isDark ? '#008bff' : '#005fd2', fontWeight: 600, textDecoration: 'underline' }}
+            >
+              Agenda UnB Notícias
+            </a>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EventSidebar({
+  id, user, evento, isPersonalEvent, isDark, registeringClick, outboundError, interessados, isCopied,
+  onSavedChange, onConferir, onShare,
+}) {
+  const primaryTextColor = isDark ? '#fff' : '#1a1a2e';
+  const secondaryTextColor = isDark ? 'rgba(255, 255, 255, 0.7)' : 'rgba(26, 26, 46, 0.7)';
+
+  return (
+    <aside className="event-side-col">
+      <div className="event-action-card" style={{
+        background: isDark ? 'rgba(8, 12, 22, 0.78)' : 'rgba(255, 255, 255, 0.85)',
+        borderColor: isDark ? 'rgba(0, 139, 255, 0.15)' : 'rgba(0, 139, 255, 0.25)',
+        boxShadow: isDark ? '0 16px 32px rgba(0, 0, 0, 0.2), 0 0 28px rgba(0, 139, 255, 0.12)' : '0 10px 24px rgba(0, 0, 0, 0.08)',
+      }}>
+        <div className="event-info-line" style={{ color: primaryTextColor }}>
+          <span className="material-symbols-outlined icon-blue" style={{ fontSize: '1.6rem' }}>calendar_month</span>
+          <span style={{ fontWeight: 600 }}>{evento.data}</span>
+        </div>
+        <div className="event-info-line" style={{ color: primaryTextColor }}>
+          <span className="material-symbols-outlined icon-blue" style={{ fontSize: '1.6rem' }}>location_on</span>
+          <span style={{ fontWeight: 600 }}>{evento.campus || 'Campus não informado'}</span>
+        </div>
+        {evento.local && (
+          <div className="event-info-line" style={{ color: primaryTextColor }}>
+            <span className="material-symbols-outlined icon-blue" style={{ fontSize: '1.6rem' }}>meeting_room</span>
+            <span style={{ fontWeight: 600 }}>{evento.local}</span>
+          </div>
+        )}
+
+        <div className="event-actions">
+          {!isPersonalEvent && (
+            <SaveEventButton
+              key={`${user?.id || 'guest'}-${id}`}
+              eventId={id}
+              user={user}
+              onSavedChange={onSavedChange}
+            />
+          )}
+          {evento.linkOriginal && (
+            <button
+              type="button"
+              className="ds-btn-primary"
+              onClick={onConferir}
+              disabled={registeringClick}
+              style={{
+                background: 'rgba(0, 95, 210, 1)',
+                height: '56px',
+                fontSize: '1rem',
+                textTransform: 'uppercase',
+                letterSpacing: '0.05em',
+              }}
+            >
+              <span className="material-symbols-outlined" aria-hidden="true">open_in_new</span>{' '}
+              CONFERIR EVENTO
+            </button>
+          )}
+          {outboundError && (
+            <p className="save-event-feedback" role="alert">{outboundError}</p>
+          )}
+
+          {!isPersonalEvent && (
+            <div className="social-counter" style={{
+              background: isDark ? 'rgba(0, 139, 255, 0.05)' : 'rgba(0, 139, 255, 0.08)',
+              color: isDark ? 'rgba(255,255,255,0.65)' : 'rgba(26,26,46,0.65)',
+              padding: '12px',
+            }}>
+              <span className="material-symbols-outlined icon-hot" aria-hidden="true">open_in_new</span>
+              <strong style={{ color: primaryTextColor, fontSize: '1rem' }}>{interessados}</strong>
+              <span>{interessados === 1 ? 'acesso ao link oficial' : 'acessos ao link oficial'}</span>
+            </div>
+          )}
+
+          <button type="button" className="ds-btn-secondary" onClick={onShare} style={{
+            color: secondaryTextColor,
+            borderColor: isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.15)',
+            height: '50px',
+          }}>
+            <span className="material-symbols-outlined" aria-hidden="true">{isCopied ? 'check' : 'share'}</span>
+            {isCopied ? 'Link Copiado!' : 'Compartilhar evento'}
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+}
+
 export default function PaginaDeEvento() {
   const { id } = useParams();
   const { user, profile } = useAuth();
@@ -90,52 +374,17 @@ export default function PaginaDeEvento() {
         if (active) setCarregandoEvento(false);
       }
     };
-    loadEvent();
+    void loadEvent();
     return () => { active = false; };
   }, [id, user?.id, eventoState]);
 
-  const getOrganizadorInfo = () => {
-    if (eventoCarregado?.organizadorNome) {
-      return {
-        nome: eventoCarregado.organizadorNome,
-        foto: eventoCarregado.organizadorFoto,
-        iniciais: eventoCarregado.organizadorNome.charAt(0).toUpperCase()
-      };
-    }
-    if (eventoCarregado?.fonte === 'agenda_unb_noticias' || eventoCarregado?.fonteUrl) {
-      return {
-        nome: 'Agenda UnB Notícias',
-        foto: '/Logo-AgendaUnB1.png',
-        iniciais: 'U',
-        isFonteInstitucional: true,
-      };
-    }
-    if (eventoCarregado?.criadoPorMim && user) {
-      const nome = profile?.nome_completo || user.user_metadata?.nome_completo || user.user_metadata?.full_name || user.user_metadata?.name || user.email || 'Organizador';
-      return {
-        nome,
-        foto: profile?.avatar_url || user.user_metadata?.avatar_url || user.user_metadata?.picture || null,
-        iniciais: nome.charAt(0).toUpperCase()
-      };
-    }
-    return {
-      nome: 'Comunidade UnB',
-      foto: null,
-      iniciais: 'U'
-    };
-  };
-
-  const organizador = getOrganizadorInfo() || { nome: 'Organizador', foto: null, iniciais: 'O' };
+  const organizador = resolveOrganizerInfo(eventoCarregado, user, profile);
 
   const dataEvento = eventoCarregado || {};
-  const scheduleLabel = formatEventSchedule(dataEvento) || (dataEvento.data ? `${dataEvento.data}${dataEvento.horario ? ` · ${dataEvento.horario}` : ''}` : 'Data não informada');
+  const scheduleLabel = formatEventSchedule(dataEvento) || resolveFallbackSchedule(dataEvento);
   const safeExternalLink = safeEventUrl(dataEvento.linkExterno);
   const isPersonalEvent = Boolean(dataEvento.criadoPorMim || dataEvento.visibilidade === 'Privado');
-  const kindBadgeLabel = isPersonalEvent
-    ? 'Compromisso privado'
-    : salvoNaAgenda
-      ? 'Público salvo na agenda'
-      : 'Evento público';
+  const kindBadgeLabel = resolveKindBadgeLabel(isPersonalEvent, salvoNaAgenda);
 
   const evento = {
     titulo: dataEvento.titulo || 'Evento',
@@ -171,44 +420,18 @@ export default function PaginaDeEvento() {
   };
 
   const handleShare = () => {
-    navigator.clipboard.writeText(window.location.href);
-    setIsCopied(true);
-    setTimeout(() => setIsCopied(false), 2000);
-  };
-
-  const renderDescricao = () => {
-    const blocks = evento.descricao.split('\n\n').flatMap(block =>
-      dataEvento.fonte === 'agenda_unb_noticias' && !block.startsWith('- ')
-        ? block.split('\n')
-        : [block]
-    );
-    return blocks.map((para, idx) => {
-      if (para.startsWith('**')) {
-        return <h2 key={idx} style={{
-          marginTop: '1.75rem',
-          marginBottom: '0.75rem',
-          fontWeight: 700,
-          fontSize: '1.2rem',
-          color: isDark ? '#fff' : '#1a1a2e',
-          paddingBottom: '0.4rem',
-          borderBottom: '1px solid var(--border-color)'
-        }}>{para.replace(/\*\*/g, '')}</h2>;
-      }
-      if (para.startsWith('-')) {
-        return (
-          <ul key={idx} className="event-list" style={{ color: isDark ? '#e2e8f0' : '#1e293b' }}>
-            {para.split('\n').map((item, i) => (
-              <li key={i} style={{ paddingLeft: '0.5rem', marginBottom: '0.75rem' }}>{item.replace('-', '').trim()}</li>
-            ))}
-          </ul>
-        );
-      }
-      return <p key={idx} style={{ color: isDark ? '#e2e8f0' : '#1e293b', fontSize: '1.05rem', lineHeight: '1.8' }}>{para}</p>;
-    });
+    navigator.clipboard.writeText(window.location.href).then(() => {
+      setIsCopied(true);
+      setTimeout(() => setIsCopied(false), 2000);
+    }).catch(() => {});
   };
 
   if (carregandoEvento) {
-    return <main role="status" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}>Carregando evento…</main>;
+    return (
+      <main style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}>
+        <output>Carregando evento…</output>
+      </main>
+    );
   }
 
   if (erroEvento) {
@@ -239,191 +462,33 @@ export default function PaginaDeEvento() {
 
       <main className="event-page-content" style={{ position: 'relative', zIndex: 1 }}>
         <div className="event-main-col">
-          <div className="event-header">
-            <div className="event-badges">
-              <span className="ds-section-label" style={{
-                background: 'rgba(0, 139, 255, 1)',
-                color: '#fff',
-                borderColor: 'transparent',
-                boxShadow: '0 4px 15px rgba(0, 139, 255, 0.35)'
-              }}>{evento.categoria}</span>
-              <span className="ds-section-label campus-badge">{kindBadgeLabel}</span>
-              {evento.campus && (
-                <span className="ds-section-label campus-badge" style={{
-                  color: isDark ? 'rgba(255,255,255,0.8)' : 'rgba(26,26,46,0.8)',
-                  borderColor: isDark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.15)',
-                  background: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)'
-                }}>{evento.campus}</span>
-              )}
-              {dataEvento.diaInteiro && (
-                <span className="ds-section-label campus-badge">Dia inteiro</span>
-              )}
-            </div>
-            <h1 className="event-title" style={{
-              color: isDark ? '#fff' : '#1a1a2e',
-              textShadow: isDark ? '0 0 30px rgba(0,139,255,0.25)' : 'none',
-              fontSize: 'clamp(2.5rem, 5vw, 4rem)',
-              lineHeight: 1.1,
-              letterSpacing: '-0.02em',
-              marginBottom: '2.5rem'
-            }}>{evento.titulo}</h1>
-
-            <div className="event-organizer-box" style={{ borderColor: isDark ? 'rgba(0, 139, 255, 0.15)' : 'rgba(0, 139, 255, 0.2)' }}>
-              <div className="organizer-avatar">
-                {evento.organizador.foto ? (
-                  <img
-                    src={evento.organizador.foto}
-                    alt={evento.organizador.nome}
-                    style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }}
-                  />
-                ) : (
-                  evento.organizador.iniciais
-                )}
-              </div>
-              <div className="organizer-info">
-                <span className="org-label" style={{ color: isDark ? '#b0bfd0' : '#475569' }}>
-                  {evento.organizador.isFonteInstitucional ? 'Fonte Oficial' : 'Organizado por'}
-                </span>
-                <span className="org-name" style={{ color: isDark ? '#fff' : '#1a1a2e', fontSize: '1.1rem' }}>{evento.organizador.nome}</span>
-              </div>
-            </div>
-
-            {dataEvento.origem && (
-              <div
-                className="event-provenance-box"
-                style={{
-                  marginTop: '1rem',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '8px 16px',
-                  borderRadius: '12px',
-                  background: isDark ? 'rgba(0, 139, 255, 0.08)' : 'rgba(0, 139, 255, 0.06)',
-                  border: `1px solid ${isDark ? 'rgba(0, 139, 255, 0.2)' : 'rgba(0, 139, 255, 0.18)'}`,
-                  fontSize: '0.95rem',
-                }}
-              >
-                <span className="material-symbols-outlined icon-blue" style={{ fontSize: '1.2rem' }}>description</span>
-                <span style={{ color: isDark ? 'rgba(255, 255, 255, 0.75)' : 'rgba(26, 26, 46, 0.75)' }}>
-                  Importado de plano de ensino
-                  {dataEvento.origem.page ? ` · Página ${dataEvento.origem.page}` : ''}
-                  {dataEvento.origem.excerpt ? `: “${dataEvento.origem.excerpt}”` : ''}
-                </span>
-              </div>
-            )}
-
-            {eventoCarregado?.fonteUrl && (
-              <div
-                className="event-provenance-box"
-                style={{
-                  marginTop: '1rem',
-                  marginBottom: '1rem',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '8px 16px',
-                  borderRadius: '12px',
-                  background: isDark ? 'rgba(0, 139, 255, 0.08)' : 'rgba(0, 139, 255, 0.06)',
-                  border: `1px solid ${isDark ? 'rgba(0, 139, 255, 0.2)' : 'rgba(0, 139, 255, 0.18)'}`,
-                  fontSize: '0.95rem',
-                }}
-              >
-                <span className="material-symbols-outlined icon-blue" style={{ fontSize: '1.2rem' }}>verified</span>
-                <span style={{ color: isDark ? 'rgba(255, 255, 255, 0.75)' : 'rgba(26, 26, 46, 0.75)' }}>
-                  Origem institucional:{' '}
-                  <a
-                    href={eventoCarregado.fonteUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ color: isDark ? '#008bff' : '#005fd2', fontWeight: 600, textDecoration: 'underline' }}
-                  >
-                    Agenda UnB Notícias
-                  </a>
-                </span>
-              </div>
-            )}
-          </div>
+          <EventHeader
+            evento={evento}
+            dataEvento={dataEvento}
+            fonteUrl={eventoCarregado?.fonteUrl}
+            kindBadgeLabel={kindBadgeLabel}
+            isDark={isDark}
+          />
 
           <div className="event-body">
-            {renderDescricao()}
+            <EventDescriptionBlocks description={evento.descricao} fonte={dataEvento.fonte} isDark={isDark} />
           </div>
         </div>
 
-        <aside className="event-side-col">
-          <div className="event-action-card" style={{
-            background: isDark ? 'rgba(8, 12, 22, 0.78)' : 'rgba(255, 255, 255, 0.85)',
-            borderColor: isDark ? 'rgba(0, 139, 255, 0.15)' : 'rgba(0, 139, 255, 0.25)',
-            boxShadow: isDark ? '0 16px 32px rgba(0, 0, 0, 0.2), 0 0 28px rgba(0, 139, 255, 0.12)' : '0 10px 24px rgba(0, 0, 0, 0.08)'
-          }}>
-            <div className="event-info-line" style={{ color: isDark ? '#fff' : '#1a1a2e' }}>
-              <span className="material-symbols-outlined icon-blue" style={{ fontSize: '1.6rem' }}>calendar_month</span>
-              <span style={{ fontWeight: 600 }}>{evento.data}</span>
-            </div>
-            <div className="event-info-line" style={{ color: isDark ? '#fff' : '#1a1a2e' }}>
-              <span className="material-symbols-outlined icon-blue" style={{ fontSize: '1.6rem' }}>location_on</span>
-              <span style={{ fontWeight: 600 }}>{evento.campus || 'Campus não informado'}</span>
-            </div>
-            {evento.local && (
-              <div className="event-info-line" style={{ color: isDark ? '#fff' : '#1a1a2e' }}>
-                <span className="material-symbols-outlined icon-blue" style={{ fontSize: '1.6rem' }}>meeting_room</span>
-                <span style={{ fontWeight: 600 }}>{evento.local}</span>
-              </div>
-            )}
-
-            <div className="event-actions">
-              {!isPersonalEvent && (
-                <SaveEventButton
-                  key={`${user?.id || 'guest'}-${id}`}
-                  eventId={id}
-                  user={user}
-                  onSavedChange={setSalvoNaAgenda}
-                />
-              )}
-              {evento.linkOriginal && (
-                <button
-                  type="button"
-                  className="ds-btn-primary"
-                  onClick={handleConferir}
-                  disabled={registeringClick}
-                  style={{
-                    background: 'rgba(0, 95, 210, 1)',
-                    height: '56px',
-                    fontSize: '1rem',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.05em'
-                  }}
-                >
-                  <span className="material-symbols-outlined" aria-hidden="true">open_in_new</span>
-                  CONFERIR EVENTO
-                </button>
-              )}
-              {outboundError && (
-                <p className="save-event-feedback" role="alert">{outboundError}</p>
-              )}
-
-              {!isPersonalEvent && (
-                <div className="social-counter" style={{
-                  background: isDark ? 'rgba(0, 139, 255, 0.05)' : 'rgba(0, 139, 255, 0.08)',
-                  color: isDark ? 'rgba(255,255,255,0.65)' : 'rgba(26,26,46,0.65)',
-                  padding: '12px'
-                }}>
-                  <span className="material-symbols-outlined icon-hot" aria-hidden="true">open_in_new</span>
-                  <strong style={{ color: isDark ? '#fff' : '#1a1a2e', fontSize: '1rem' }}>{interessados}</strong>
-                  <span>{interessados === 1 ? 'acesso ao link oficial' : 'acessos ao link oficial'}</span>
-                </div>
-              )}
-
-              <button type="button" className="ds-btn-secondary" onClick={handleShare} style={{
-                color: isDark ? 'rgba(255, 255, 255, 0.7)' : 'rgba(26, 26, 46, 0.7)',
-                borderColor: isDark ? 'rgba(255, 255, 255, 0.15)' : 'rgba(0, 0, 0, 0.15)',
-                height: '50px'
-              }}>
-                <span className="material-symbols-outlined" aria-hidden="true">{isCopied ? 'check' : 'share'}</span>
-                {isCopied ? 'Link Copiado!' : 'Compartilhar evento'}
-              </button>
-            </div>
-          </div>
-        </aside>
+        <EventSidebar
+          id={id}
+          user={user}
+          evento={evento}
+          isPersonalEvent={isPersonalEvent}
+          isDark={isDark}
+          registeringClick={registeringClick}
+          outboundError={outboundError}
+          interessados={interessados}
+          isCopied={isCopied}
+          onSavedChange={setSalvoNaAgenda}
+          onConferir={handleConferir}
+          onShare={handleShare}
+        />
       </main>
     </div>
   );

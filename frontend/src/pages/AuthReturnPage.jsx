@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import PasswordField from '../components/PasswordField';
+import { useAuth } from '../contexts/AuthContext';
 import { NEW_PASSWORD_HINT, changePassword, validateNewPassword } from '../lib/auth';
 import { flushPendingSignupLegal } from '../lib/accountApi';
 import { createRecoveryClient, supabase } from '../lib/supabase';
@@ -16,16 +17,68 @@ function readReturn() {
   const fragment = new URLSearchParams(hash.slice(1));
   return {
     code: query.get('code'),
+    accessToken: fragment.get('access_token'),
+    refreshToken: fragment.get('refresh_token'),
     errorCode: query.get('error_code') || fragment.get('error_code') || query.get('error') || fragment.get('error'),
     type: fragment.get('type'),
     tokenHash: fragment.get('token_hash'),
   };
 }
 
+function hasOAuthCallback(callback) {
+  return Boolean(callback.code || (callback.accessToken && callback.refreshToken));
+}
+
+function hasEmptyCallback(callback) {
+  return !hasOAuthCallback(callback) && !callback.tokenHash && !callback.errorCode && !callback.type;
+}
+
+function resolveInitialPhase(callback, hasSession) {
+  if (hasOAuthCallback(callback) || (hasSession && hasEmptyCallback(callback))) return 'google';
+  return callback.tokenHash ? 'verify' : 'invalid';
+}
+
+async function completeOAuthReturn(callback) {
+  if (callback.code) {
+    const { data, error: exchangeError } = await supabase.auth.exchangeCodeForSession(callback.code);
+    if (!exchangeError && data?.session) return true;
+  } else if (callback.accessToken && callback.refreshToken && typeof supabase.auth.setSession === 'function') {
+    const { data, error: sessionError } = await supabase.auth.setSession({
+      access_token: callback.accessToken,
+      refresh_token: callback.refreshToken,
+    });
+    if (!sessionError && data?.session) return true;
+  }
+  if (typeof supabase.auth.getSession === 'function') {
+    const { data } = await supabase.auth.getSession();
+    return Boolean(data?.session);
+  }
+  return false;
+}
+
+function resolveInvalidCopy(callback, googleFailure, recovery) {
+  if (callback.errorCode === 'access_denied' && googleFailure) {
+    return 'O Google recusou a autorização. Volte para tentar novamente ou entre com e-mail e senha.';
+  }
+  if (googleFailure) return GOOGLE_ERROR;
+  return recovery ? RECOVERY_ERROR : CONFIRMATION_ERROR;
+}
+
+function resolveBackTarget(callback, recovery) {
+  if (recovery) return { to: '/?auth=recover', label: 'Solicitar recuperação' };
+  if (callback.type === 'email') return { to: '/?auth=confirm', label: 'Solicitar confirmação' };
+  return { to: '/?auth=login', label: 'Voltar para entrar' };
+}
+
+function isRetryableVerifyError(error) {
+  return Boolean(error && (!error.status || error.status >= 500 || error.status === 429));
+}
+
 export default function AuthReturnPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [callback, setCallback] = useState(readReturn);
-  const [phase, setPhase] = useState(callback.code ? 'google' : callback.tokenHash ? 'verify' : 'invalid');
+  const [phase, setPhase] = useState(() => resolveInitialPhase(callback, Boolean(user)));
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   const busy = useRef(false);
@@ -52,18 +105,25 @@ export default function AuthReturnPage() {
   }, [phase]);
 
   useEffect(() => {
+    if (phase === 'invalid' && user && hasEmptyCallback(callback)) {
+      void navigate('/eventos', { replace: true });
+    }
+  }, [callback, navigate, phase, user]);
+
+  useEffect(() => {
     if (phase !== 'google') return;
+    if (user && hasEmptyCallback(callback)) {
+      void navigate('/eventos', { replace: true });
+      return;
+    }
     let active = true;
-    googleExchange.current ??= (async () => {
-      const { data, error: exchangeError } = await supabase.auth.exchangeCodeForSession(callback.code);
-      return !exchangeError && Boolean(data?.session);
-    })();
+    googleExchange.current ??= completeOAuthReturn(callback);
     async function exchange() {
       try {
         const result = await googleExchange.current;
         if (!active) return;
         if (result) {
-          navigate('/eventos', { replace: true });
+          void navigate('/eventos', { replace: true });
           return;
         }
       } catch {
@@ -72,9 +132,9 @@ export default function AuthReturnPage() {
       setCallback({ errorCode: 'google' });
       setPhase('invalid');
     }
-    exchange();
+    void exchange();
     return () => { active = false; };
-  }, [callback.code, navigate, phase]);
+  }, [callback, navigate, phase, user]);
 
   async function verify() {
     if (busy.current) return;
@@ -84,7 +144,7 @@ export default function AuthReturnPage() {
     try {
       const client = recovery ? createRecoveryClient() : supabase;
       const result = await client.auth.verifyOtp({ type: callback.type, token_hash: callback.tokenHash });
-      if (result.error && (!result.error.status || result.error.status >= 500 || result.error.status === 429)) {
+      if (isRetryableVerifyError(result.error)) {
         setError('Não foi possível validar o link agora. Aguarde e tente novamente.');
         return;
       }
@@ -150,10 +210,10 @@ export default function AuthReturnPage() {
     changed: 'Senha redefinida',
   };
   const invalid = phase === 'invalid' || (phase === 'verify' && !validType);
-  const emailError = recovery ? RECOVERY_ERROR : CONFIRMATION_ERROR;
-  const invalidCopy = callback.errorCode === 'access_denied' && googleFailure
-    ? 'O Google recusou a autorização. Volte para tentar novamente ou entre com e-mail e senha.'
-    : googleFailure ? GOOGLE_ERROR : emailError;
+  const invalidCopy = resolveInvalidCopy(callback, googleFailure, recovery);
+  const backTarget = resolveBackTarget(callback, recovery);
+  const verifyIdleLabel = recovery ? 'Validar link' : 'Confirmar e-mail';
+  const verifyButtonLabel = sending ? 'Validando…' : verifyIdleLabel;
 
   return (
     <main className="auth-return">
@@ -162,12 +222,12 @@ export default function AuthReturnPage() {
           <h1 className="auth-title" id="auth-return-title" tabIndex={-1} ref={heading}>
             {invalid ? titles.invalid : titles[phase]}
           </h1>
-          {phase === 'google' && <p className="auth-description" role="status">Validando o retorno do Google…</p>}
+          {phase === 'google' && <output className="auth-description">Validando o retorno do Google…</output>}
           {invalid && (
             <>
               <p className="auth-description">{invalidCopy}</p>
-              <Link className="auth-link auth-back" to={recovery ? '/?auth=recover' : callback.type === 'email' ? '/?auth=confirm' : '/?auth=login'}>
-                {recovery ? 'Solicitar recuperação' : callback.type === 'email' ? 'Solicitar confirmação' : 'Voltar para entrar'}
+              <Link className="auth-link auth-back" to={backTarget.to}>
+                {backTarget.label}
               </Link>
               {!callback.type && <Link className="auth-link auth-back" to="/?auth=recover">Recuperar senha</Link>}
             </>
@@ -176,7 +236,7 @@ export default function AuthReturnPage() {
             <>
               <p className="auth-description">{recovery ? 'Valide o link para escolher uma nova senha.' : 'Confirme este endereço para concluir seu cadastro.'}</p>
               <button className="modal-btn-primary" type="button" onClick={verify} disabled={sending}>
-                {sending ? 'Validando…' : recovery ? 'Validar link' : 'Confirmar e-mail'}
+                {verifyButtonLabel}
               </button>
             </>
           )}

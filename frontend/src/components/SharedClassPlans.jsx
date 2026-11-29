@@ -18,22 +18,87 @@ import { useSyllabusResource } from '../hooks/useSyllabusResource';
 import { Feedback, Icon, NativeSelect } from './ManagementUI';
 
 const formatDate = value => (value ? value.split('-').reverse().join('/') : 'Sem data');
-const formatTimeLabel = item => (
-  item.time
-    ? `${item.time.slice(0, 5)}${item.timeSource === 'catalog' ? ' · horário da turma' : ''}`
-    : item.type === 'trabalho'
-      ? 'Dia inteiro'
-      : 'Sem horário'
-);
+function formatTimeLabel(item) {
+  if (item.time) {
+    const classSuffix = item.timeSource === 'catalog' ? ' · horário da turma' : '';
+    return `${item.time.slice(0, 5)}${classSuffix}`;
+  }
+  return item.type === 'trabalho' ? 'Dia inteiro' : 'Sem horário';
+}
+
+const SHARED_TYPE_LABELS = { prova: 'Prova', trabalho: 'Trabalho' };
+const SHARED_ADJUST_FIELDS = [
+  ['title', 'Título', 'text'],
+  ['type', 'Tipo', 'select'],
+  ['date', 'Data', 'date'],
+  ['time', 'Horário (Brasília)', 'time'],
+];
+
+function getSharedStatusMeta(item) {
+  if (item.modifiedSinceImport) return { modifier: ' updated', label: 'Atualizado' };
+  if (item.attention) return { modifier: ' attention', label: 'Revisar' };
+  return { modifier: '', label: 'Disponível' };
+}
+
+function SharedCandidateAdjustSection({ item, uid, readOnly, errors, onPatch }) {
+  if (item.imported) return null;
+  return (
+    <div className="shared-personal-adjust">
+      <p className="shared-personal-note">Ajuste opcional apenas para a sua agenda antes de importar:</p>
+      <fieldset disabled={readOnly} className="semester-edit-fields">
+        <legend className="sr-only">Ajustar {item.title || 'Avaliação sem título'} antes de importar</legend>
+        {SHARED_ADJUST_FIELDS.map(([field, name, type]) => {
+          const props = {
+            value: item[field],
+            'aria-label': name,
+            'aria-invalid': errors[field] ? true : undefined,
+            'aria-describedby': errors[field] ? `${uid}-${field}-error` : undefined,
+            onChange: event => onPatch({ edits: { [field]: event.target.value }, checked: false }),
+          };
+          return (
+            <label className="semester-field" key={field}>
+              {name}
+              {type === 'select' ? (
+                <NativeSelect {...props}>
+                  <option value="">Selecione</option>
+                  {!['', 'prova', 'trabalho'].includes(item.type) && <option value={item.type}>{item.type}</option>}
+                  <option value="prova">Prova</option>
+                  <option value="trabalho">Trabalho</option>
+                </NativeSelect>
+              ) : (
+                <input {...props} type={type} step={type === 'time' ? 'any' : undefined} />
+              )}
+              {errors[field] && <small className="semester-error" id={`${uid}-${field}-error`}>{errors[field]}</small>}
+            </label>
+          );
+        })}
+      </fieldset>
+      {item.ambiguous && !item.checked && (
+        <button
+          className="manage-button"
+          type="button"
+          disabled={readOnly || !!Object.keys(errors).length}
+          onClick={() => onPatch({ checked: true, selected: true })}
+        >
+          Usar estes dados
+        </button>
+      )}
+    </div>
+  );
+}
 
 function SharedCandidateRow({ item, disabled, canWithdraw, onPatch, onSelect, onVoteCandidate, onWithdrawCandidate }) {
   const uid = useId();
   const [confirmWithdraw, setConfirmWithdraw] = useState(false);
   const errors = fieldErrors(item);
   const title = item.title || 'Avaliação sem título';
-  const typeLabel = item.type === 'prova' ? 'Prova' : item.type === 'trabalho' ? 'Trabalho' : 'Tipo a definir';
+  const typeLabel = SHARED_TYPE_LABELS[item.type] || 'Tipo a definir';
   const readOnly = disabled || item.imported;
   const { confirmCount = 0, contestCount = 0, divergent = false, myVote = null } = item.candidate;
+  const statusMeta = getSharedStatusMeta(item);
+  const ambiguousText = item.candidate.ambiguousFields.map(field => ({
+    date: 'data', time: 'horário', title: 'título', type: 'tipo', timezone: 'fuso',
+  })[field] || field).join(', ');
 
   return <li className="semester-candidate">
     <div className="semester-candidate-summary">
@@ -57,8 +122,8 @@ function SharedCandidateRow({ item, disabled, canWithdraw, onPatch, onSelect, on
       </div>
       {divergent && <span className="shared-badge is-divergent">Divergência</span>}
       {item.imported ? <Link className="semester-agenda-status" to="/eventos?aba=meus">Data na agenda</Link> : (
-        <span className={`semester-status${item.attention ? ' attention' : item.modifiedSinceImport ? ' updated' : ''}`}>
-          {item.modifiedSinceImport ? 'Atualizado' : item.attention ? 'Revisar' : 'Disponível'}
+        <span className={`semester-status${statusMeta.modifier}`}>
+          {statusMeta.label}
         </span>
       )}
       <button
@@ -76,60 +141,13 @@ function SharedCandidateRow({ item, disabled, canWithdraw, onPatch, onSelect, on
       <p><strong>Trecho do plano</strong>{item.candidate.sourcePage ? ` · Página ${item.candidate.sourcePage}` : ''}</p>
       {item.candidate.sourceExcerpt ? <blockquote>{item.candidate.sourceExcerpt}</blockquote> : <p>Trecho indisponível.</p>}
       {!!item.candidate.ambiguousFields.length && (
-        <p>Confira no documento: {item.candidate.ambiguousFields.map(field => ({
-          date: 'data', time: 'horário', title: 'título', type: 'tipo', timezone: 'fuso',
-        })[field] || field).join(', ')}.</p>
+        <p>Confira no documento: {ambiguousText}.</p>
       )}
-      {!item.imported && (
-        <div className="shared-personal-adjust">
-          <p className="shared-personal-note">Ajuste opcional apenas para a sua agenda antes de importar:</p>
-          <fieldset disabled={readOnly} className="semester-edit-fields">
-            <legend className="sr-only">Ajustar {title} antes de importar</legend>
-            {[
-              ['title', 'Título', 'text'],
-              ['type', 'Tipo', 'select'],
-              ['date', 'Data', 'date'],
-              ['time', 'Horário (Brasília)', 'time'],
-            ].map(([field, name, type]) => {
-              const props = {
-                value: item[field],
-                'aria-label': name,
-                'aria-invalid': errors[field] ? true : undefined,
-                'aria-describedby': errors[field] ? `${uid}-${field}-error` : undefined,
-                onChange: event => onPatch({ edits: { [field]: event.target.value }, checked: false }),
-              };
-              return <label className="semester-field" key={field}>
-                {name}
-                {type === 'select' ? (
-                  <NativeSelect {...props}>
-                    <option value="">Selecione</option>
-                    {!['', 'prova', 'trabalho'].includes(item.type) && <option value={item.type}>{item.type}</option>}
-                    <option value="prova">Prova</option>
-                    <option value="trabalho">Trabalho</option>
-                  </NativeSelect>
-                ) : (
-                  <input {...props} type={type} step={type === 'time' ? 'any' : undefined} />
-                )}
-                {errors[field] && <small className="semester-error" id={`${uid}-${field}-error`}>{errors[field]}</small>}
-              </label>;
-            })}
-          </fieldset>
-          {item.ambiguous && !item.checked && (
-            <button
-              className="manage-button"
-              type="button"
-              disabled={readOnly || !!Object.keys(errors).length}
-              onClick={() => onPatch({ checked: true, selected: true })}
-            >
-              Usar estes dados
-            </button>
-          )}
-        </div>
-      )}
+      <SharedCandidateAdjustSection item={item} uid={uid} readOnly={readOnly} errors={errors} onPatch={onPatch} />
       <div className="shared-community-bar">
         <span className="shared-community-label">Validação da turma</span>
         <div className="shared-candidate-actions">
-          <div className="shared-candidate-votes" role="group" aria-label={`Votar em ${title}`}>
+          <fieldset className="shared-candidate-votes" aria-label={`Votar em ${title}`}>
             <button
               type="button"
               className={`manage-button${['confirma', 'confirm'].includes(myVote) ? ' primary' : ''}`}
@@ -148,7 +166,7 @@ function SharedCandidateRow({ item, disabled, canWithdraw, onPatch, onSelect, on
             >
               <Icon>thumb_down</Icon>Contestar item ({contestCount})
             </button>
-          </div>
+          </fieldset>
           {canWithdraw && (
             !confirmWithdraw ? (
               <button
@@ -247,7 +265,7 @@ function RevisionEditor({ version, classSchedule, busy, onCancel, onPublish }) {
           </div>
           <div className="semester-edit-fields">
             <label className="semester-field">
-              Título
+              Título{' '}
               <input
                 type="text"
                 value={item.title}
@@ -272,7 +290,7 @@ function RevisionEditor({ version, classSchedule, busy, onCancel, onPublish }) {
               {errors.type && <small className="semester-error">{errors.type}</small>}
             </label>
             <label className="semester-field">
-              Data
+              Data{' '}
               <input
                 type="date"
                 value={item.date}
@@ -283,7 +301,7 @@ function RevisionEditor({ version, classSchedule, busy, onCancel, onPublish }) {
               {errors.date && <small className="semester-error">{errors.date}</small>}
             </label>
             <label className="semester-field">
-              Horário (Brasília)
+              Horário (Brasília){' '}
               <input
                 type="time"
                 value={item.time}
@@ -308,12 +326,104 @@ function RevisionEditor({ version, classSchedule, busy, onCancel, onPublish }) {
   </form>;
 }
 
+function formatImportActionLabel(busy, selectedCount) {
+  if (busy) return 'Importando…';
+  return selectedCount === 1
+    ? 'Importar 1 avaliação para a agenda'
+    : `Importar ${selectedCount} avaliações para a agenda`;
+}
+
+function SharedUpdateBanner({ updatedPlan, activePlan, onSelectVersion }) {
+  if (!updatedPlan) return null;
+  return (
+    <output className="shared-update-alert">
+      <Icon>notifications_active</Icon>
+      <div>
+        <strong>Alterações disponíveis na Versão {updatedPlan.number}</strong>
+        <p>
+          O plano desta matéria recebeu atualizações após sua importação da Versão {updatedPlan.imported_from_version_number}.
+          Seus eventos pessoais já importados foram preservados na agenda.
+        </p>
+      </div>
+      {activePlan?.id !== updatedPlan.id && (
+        <button
+          className="manage-button"
+          type="button"
+          onClick={() => onSelectVersion(updatedPlan.id)}
+        >
+          Ver Versão {updatedPlan.number}
+        </button>
+      )}
+    </output>
+  );
+}
+
+function SharedVersionBody({
+  editingRevision, activePlan, classSchedule, busy, rows, selectedRows,
+  onCancelRevision, onPublishRevision, patchRow, onVoteCandidate, onWithdrawCandidate, onImport,
+}) {
+  if (editingRevision) {
+    return (
+      <RevisionEditor
+        key={activePlan.id}
+        version={activePlan}
+        classSchedule={classSchedule}
+        busy={busy}
+        onCancel={onCancelRevision}
+        onPublish={onPublishRevision}
+      />
+    );
+  }
+  if (!rows.length) {
+    return <p className="semester-muted">Esta versão não possui avaliações disponíveis.</p>;
+  }
+  const importedCount = rows.filter(r => r.imported).length;
+  return (
+    <>
+      <ul className="semester-candidates">
+        {rows.map(item => (
+          <SharedCandidateRow
+            key={item.key}
+            item={item}
+            disabled={busy}
+            canWithdraw={Boolean(activePlan.can_withdraw)}
+            onPatch={change => patchRow(item, change)}
+            onSelect={checked => patchRow(item, { selected: checked })}
+            onVoteCandidate={onVoteCandidate}
+            onWithdrawCandidate={onWithdrawCandidate}
+          />
+        ))}
+      </ul>
+      <div className="semester-confirm">
+        <output>
+          <strong>{selectedRows.length} {selectedRows.length === 1 ? 'selecionada' : 'selecionadas'}</strong>
+          {importedCount > 0 && ` · ${importedCount} já na agenda`}
+        </output>
+        <div className="shared-import-actions">
+          <button
+            type="button"
+            className="manage-button primary"
+            disabled={!selectedRows.length || busy}
+            onClick={onImport}
+          >
+            <Icon>event_available</Icon>
+            {formatImportActionLabel(busy, selectedRows.length)}
+          </button>
+          <Link className="manage-button" to="/eventos?aba=meus">
+            <Icon>calendar_month</Icon>Meus Eventos
+          </Link>
+        </div>
+      </div>
+    </>
+  );
+}
+
 export default function SharedClassPlans({
   offeringId,
   offer,
   offers = [],
-  shareablePlan = null,
   refreshKey = 0,
+  onInitialResult,
   onSelectOffer,
   onUploadForOffer,
   onSharedChanged,
@@ -325,7 +435,6 @@ export default function SharedClassPlans({
   const [opened, setOpened] = useState({});
   const [editingRevision, setEditingRevision] = useState(false);
   const [confirmWithdrawVersion, setConfirmWithdrawVersion] = useState(false);
-  const [confirmSharePrivate, setConfirmSharePrivate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
   const [actionSuccess, setActionSuccess] = useState('');
@@ -335,6 +444,13 @@ export default function SharedClassPlans({
   const plans = useSyllabusResource(`${offeringId}:${offset}`, load);
   const { retry: reloadPlans } = plans;
   const previousRefreshKey = useRef(refreshKey);
+  const reportedInitialResult = useRef(false);
+
+  useEffect(() => {
+    if (reportedInitialResult.current || plans.loading) return;
+    reportedInitialResult.current = true;
+    onInitialResult({ offeringId, hasVersions: Boolean(plans.data?.items?.length) });
+  }, [offeringId, onInitialResult, plans.data, plans.loading]);
 
   useEffect(() => {
     if (previousRefreshKey.current !== refreshKey) {
@@ -347,9 +463,6 @@ export default function SharedClassPlans({
   const activePlan = versions.find(v => v.id === selectedVersionId) || versions[0] || null;
   const updatedPlan = versions.find(v => v.has_imported_update) || null;
   const classSchedule = offer?.schedule || null;
-  const showSharePrompt = Boolean(
-    shareablePlan?.versionId && !versions.some(version => version.id === shareablePlan.versionId),
-  );
 
   useEffect(() => {
     setSelectedVersionId(null);
@@ -357,7 +470,6 @@ export default function SharedClassPlans({
     setOpened({});
     setEditingRevision(false);
     setConfirmWithdrawVersion(false);
-    setConfirmSharePrivate(false);
     setActionError('');
     setActionSuccess('');
     importKeyRef.current = null;
@@ -468,25 +580,6 @@ export default function SharedClassPlans({
     }
   };
 
-  const handleShareOwnPlan = async () => {
-    if (!shareablePlan?.versionId || busy) return;
-    setBusy(true);
-    setActionError('');
-    setActionSuccess('');
-    try {
-      const shared = await syllabusApi.shareVersion(shareablePlan.id, shareablePlan.versionId);
-      setConfirmSharePrivate(false);
-      setSelectedVersionId(shared.id || shareablePlan.versionId);
-      setActionSuccess(`Versão ${shared.number || 1} compartilhada voluntariamente com os seguidores da turma.`);
-      reloadPlans();
-      onSharedChanged?.();
-    } catch (error) {
-      setActionError(syllabusError(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleWithdrawVersion = async () => {
     if (!activePlan || busy) return;
     setBusy(true);
@@ -550,75 +643,25 @@ export default function SharedClassPlans({
     <Feedback error={plans.error?.message} onRetry={reloadPlans} />
     <Feedback error={actionError} success={actionSuccess} />
 
-    {showSharePrompt && (
-      <div className="shared-publish-box">
-        <div>
-          <strong>Seu plano ({shareablePlan.fileName}) está privado</strong>
-          <p>
-            Compartilhe voluntariamente apenas as avaliações extraídas para que colegas que seguem esta turma possam consultá-las.
-            O PDF original já foi descartado.
-          </p>
-        </div>
-        {!confirmSharePrivate ? (
-          <button
-            type="button"
-            className="manage-button primary"
-            disabled={busy}
-            onClick={() => setConfirmSharePrivate(true)}
-          >
-            <Icon>share</Icon>Compartilhar com a turma
-          </button>
-        ) : (
-          <span className="shared-inline-confirm">
-            <span>Publicar estas avaliações para seguidores da turma?</span>
-            <button type="button" className="manage-button primary" disabled={busy} onClick={handleShareOwnPlan}>
-              Confirmar publicação
-            </button>
-            <button type="button" className="management-text-button" disabled={busy} onClick={() => setConfirmSharePrivate(false)}>
-              Cancelar
-            </button>
-          </span>
-        )}
-      </div>
-    )}
+    <SharedUpdateBanner
+      updatedPlan={updatedPlan}
+      activePlan={activePlan}
+      onSelectVersion={versionId => { setSelectedVersionId(versionId); setEditingRevision(false); }}
+    />
 
-    {updatedPlan && (
-      <div className="shared-update-alert" role="status">
-        <Icon>notifications_active</Icon>
-        <div>
-          <strong>Alterações disponíveis na Versão {updatedPlan.number}</strong>
-          <p>
-            O plano desta matéria recebeu atualizações após sua importação da Versão {updatedPlan.imported_from_version_number}.
-            Seus eventos pessoais já importados foram preservados na agenda.
-          </p>
-        </div>
-        {activePlan?.id !== updatedPlan.id && (
-          <button
-            className="manage-button"
-            type="button"
-            onClick={() => { setSelectedVersionId(updatedPlan.id); setEditingRevision(false); }}
-          >
-            Ver Versão {updatedPlan.number}
-          </button>
-        )}
-      </div>
-    )}
-
-    {plans.loading && <p role="status">Consultando planos compartilhados…</p>}
+    {plans.loading && <output>Consultando planos compartilhados…</output>}
     {!plans.loading && !plans.error && versions.length === 0 && (
+      <p className="semester-muted">Ainda não há plano compartilhado nesta oferta.</p>
+    )}
+    {onUploadForOffer && (
       <div className="shared-empty-actions">
-        <p className="semester-muted">
-          Ainda não há plano compartilhado nesta oferta. Ao concluir a extração de um plano vinculado à turma, a versão inicial é compartilhada com os seguidores e pode ser retirada pelo autor a qualquer momento.
-        </p>
-        {onUploadForOffer && (
-          <button
-            type="button"
-            className="manage-button"
-            onClick={() => onUploadForOffer(offeringId)}
-          >
-            <Icon>upload_file</Icon>Enviar plano para esta turma
-          </button>
-        )}
+        <button
+          type="button"
+          className="manage-button"
+          onClick={() => onUploadForOffer(offeringId)}
+        >
+          <Icon>upload_file</Icon>Enviar plano para esta turma
+        </button>
       </div>
     )}
 
@@ -653,7 +696,7 @@ export default function SharedClassPlans({
             )}
           </div>
 
-          <div className="shared-version-votes" role="group" aria-label={`Votação na Versão ${activePlan.number}`}>
+          <fieldset className="shared-version-votes" aria-label={`Votação na Versão ${activePlan.number}`}>
             <button
               type="button"
               className={`manage-button${['confirma', 'confirm'].includes(activePlan.my_vote) ? ' primary' : ''}`}
@@ -672,13 +715,13 @@ export default function SharedClassPlans({
             >
               <Icon>thumb_down</Icon>Contestar ({activePlan.contest_count ?? 0})
             </button>
-          </div>
+          </fieldset>
         </header>
 
         {(activePlan.divergent || (activePlan.contest_count ?? 0) > 0) && (
-          <p className="shared-divergence-note" role="status">
+          <output className="shared-divergence-note">
             Há contestação nesta versão. A votação indica divergência para revisão e não altera datas nem sua agenda automaticamente.
-          </p>
+          </output>
         )}
 
         <div className="shared-version-toolbar">
@@ -702,59 +745,20 @@ export default function SharedClassPlans({
           )}
         </div>
 
-        {editingRevision ? (
-          <RevisionEditor
-            key={activePlan.id}
-            version={activePlan}
-            classSchedule={classSchedule}
-            busy={busy}
-            onCancel={() => setEditingRevision(false)}
-            onPublish={handlePublishRevision}
-          />
-        ) : rows.length ? (
-          <>
-            <ul className="semester-candidates">
-              {rows.map(item => (
-                <SharedCandidateRow
-                  key={item.key}
-                  item={item}
-                  disabled={busy}
-                  canWithdraw={Boolean(activePlan.can_withdraw)}
-                  onPatch={change => patchRow(item, change)}
-                  onSelect={checked => patchRow(item, { selected: checked })}
-                  onVoteCandidate={handleVoteCandidate}
-                  onWithdrawCandidate={handleWithdrawCandidate}
-                />
-              ))}
-            </ul>
-            <div className="semester-confirm">
-              <p role="status">
-                <strong>{selectedRows.length} {selectedRows.length === 1 ? 'selecionada' : 'selecionadas'}</strong>
-                {rows.some(r => r.imported) && ` · ${rows.filter(r => r.imported).length} já na agenda`}
-              </p>
-              <div className="shared-import-actions">
-                <button
-                  type="button"
-                  className="manage-button primary"
-                  disabled={!selectedRows.length || busy}
-                  onClick={handleImport}
-                >
-                  <Icon>event_available</Icon>
-                  {busy
-                    ? 'Importando…'
-                    : selectedRows.length === 1
-                      ? 'Importar 1 avaliação para a agenda'
-                      : `Importar ${selectedRows.length} avaliações para a agenda`}
-                </button>
-                <Link className="manage-button" to="/eventos?aba=meus">
-                  <Icon>calendar_month</Icon>Meus Eventos
-                </Link>
-              </div>
-            </div>
-          </>
-        ) : (
-          <p className="semester-muted">Esta versão não possui avaliações disponíveis.</p>
-        )}
+        <SharedVersionBody
+          editingRevision={editingRevision}
+          activePlan={activePlan}
+          classSchedule={classSchedule}
+          busy={busy}
+          rows={rows}
+          selectedRows={selectedRows}
+          onCancelRevision={() => setEditingRevision(false)}
+          onPublishRevision={handlePublishRevision}
+          patchRow={patchRow}
+          onVoteCandidate={handleVoteCandidate}
+          onWithdrawCandidate={handleWithdrawCandidate}
+          onImport={handleImport}
+        />
       </article>
     )}
 

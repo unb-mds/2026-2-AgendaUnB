@@ -52,11 +52,17 @@ def as_backend(conn):
     conn.execute(text('reset role'))
 
 
+def _execute_in_savepoint(conn, sql, params):
+    stmt = text(sql)
+    with conn.begin_nested():
+        conn.execute(stmt, params)
+
+
 def denied(conn, sql, params=None):
+    bound = params or {}
     with conn.begin_nested():
         with pytest.raises(DBAPIError):
-            with conn.begin_nested():
-                conn.execute(text(sql), params or {})
+            _execute_in_savepoint(conn, sql, bound)
 
 
 def blocked(conn, sql, params=None):
@@ -165,8 +171,10 @@ def test_successive_collections_update_the_same_record(database):
     event = row(conn, """select autor_id, sugestao_estudante, link_externo, fonte_url,
         data_evento at time zone 'America/Sao_Paulo' as inicio,
         data_fim at time zone 'America/Sao_Paulo' as fim from public.eventos where id=:id""", {'id': first['id']})
-    assert event['autor_id'] is None and event['sugestao_estudante'] is False
-    assert str(event['inicio']) == '2027-03-19 10:00:00' and str(event['fim']) == '2027-03-19 12:00:00'
+    assert event['autor_id'] is None
+    assert event['sugestao_estudante'] is False
+    assert str(event['inicio']) == '2027-03-19 10:00:00'
+    assert str(event['fim']) == '2027-03-19 12:00:00'
     # sem link próprio, o evento aponta para a página de origem
     assert event['link_externo'] == event['fonte_url'] == 'https://noticias.unb.br/agenda/4521'
 
@@ -176,8 +184,10 @@ def test_all_day_collected_event(database):
     result = collect(conn, inicio=None, dia_inteiro=True, data_inicio='2027-03-18', data_fim='2027-03-21')
     event = row(conn, 'select dia_inteiro, data_inicio_civil, data_fim_civil, status from public.eventos where id=:id',
                 {'id': result['id']})
-    assert event['dia_inteiro'] and str(event['data_inicio_civil']) == '2027-03-18'
-    assert str(event['data_fim_civil']) == '2027-03-21' and event['status'] == 'aprovado'
+    assert event['dia_inteiro']
+    assert str(event['data_inicio_civil']) == '2027-03-18'
+    assert str(event['data_fim_civil']) == '2027-03-21'
+    assert event['status'] == 'aprovado'
     # um único dia: o fim exclusivo é o dia seguinte
     single = collect(conn, fonte_id='4600', fonte_url='https://noticias.unb.br/agenda/4600',
                      titulo='Aula inaugural', inicio=None, dia_inteiro=True, data_inicio='2027-03-22')
@@ -199,17 +209,19 @@ def test_incomplete_or_ambiguous_items_wait_for_review(database, item, reason):
     assert scalar(conn, 'select count(*) from public.eventos where id=:id', {'id': result['id']}) == 0
 
 
+def _collect_in_savepoint(conn, **kwargs):
+    with conn.begin_nested():
+        collect(conn, **kwargs)
+
+
 def test_instants_must_carry_an_offset(database):
     conn, _ = database
     with pytest.raises(DBAPIError):
-        with conn.begin_nested():
-            collect(conn, inicio='2027-03-18T14:00:00')
+        _collect_in_savepoint(conn, inicio='2027-03-18T14:00:00')
     with pytest.raises(DBAPIError):
-        with conn.begin_nested():
-            collect(conn, fonte_id=None)
+        _collect_in_savepoint(conn, fonte_id=None)
     with pytest.raises(DBAPIError):
-        with conn.begin_nested():
-            collect(conn, titulo='  ')
+        _collect_in_savepoint(conn, titulo='  ')
 
 
 def test_unsafe_link_is_dropped_instead_of_published(database):
@@ -243,8 +255,10 @@ def test_manual_event_with_the_same_url_is_reconciled(database):
     # o conteúdo cadastrado na plataforma prevalece sobre coletas seguintes
     collect(conn, hash='hash-segundo', titulo='Título da fonte', descricao='Descrição da fonte')
     event = row(conn, 'select titulo, descricao, autor_id, fonte from public.eventos where id=:id', {'id': manual})
-    assert event['titulo'] == 'Título escolhido pela professora' and event['descricao'] == 'Descrição'
-    assert str(event['autor_id']) == users['professor'] and event['fonte'] == 'agenda_unb_noticias'
+    assert event['titulo'] == 'Título escolhido pela professora'
+    assert event['descricao'] == 'Descrição'
+    assert str(event['autor_id']) == users['professor']
+    assert event['fonte'] == 'agenda_unb_noticias'
 
 
 def test_local_edits_survive_new_collections(database):
@@ -284,13 +298,15 @@ def test_moderation_decisions_are_never_undone_by_collection(database):
 
     assume(conn, users['professor'])
     queue = scalar(conn, 'select public.listar_revisoes_coleta()')
-    assert queue['total'] == 1 and queue['items'][0]['motivo_revisao'] == 'ambiguo'
+    assert queue['total'] == 1
+    assert queue['items'][0]['motivo_revisao'] == 'ambiguo'
     assert queue['items'][0]['fonte_url'] == 'https://noticias.unb.br/agenda/4521'
     conn.execute(text("select public.moderar_sugestao(:id, 'rejeitado', 'Não é um evento aberto.')"), {'id': pending['id']})
 
     as_backend(conn)
     decided = row(conn, 'select status, moderado_por, moderado_em from public.eventos where id=:id', {'id': pending['id']})
-    assert decided['status'] == 'rejeitado' and str(decided['moderado_por']) == users['professor']
+    assert decided['status'] == 'rejeitado'
+    assert str(decided['moderado_por']) == users['professor']
 
     after = collect(conn, hash='hash-segundo', ambiguo=False)
     assert (after['acao'], after['status']) == ('atualizado', 'rejeitado')

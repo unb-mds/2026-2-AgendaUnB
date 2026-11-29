@@ -157,6 +157,142 @@ def _serialize_candidate(row: AssessmentCandidate) -> dict[str, Any]:
     }
 
 
+def _export_candidates(db: Session, authored_version_ids: list[UUID], owned_syllabus_ids: list[UUID]):
+    candidates_by_version: dict[UUID, list[dict[str, Any]]] = {}
+    legacy_candidates_by_syllabus: dict[UUID, list[dict[str, Any]]] = {}
+    if not (authored_version_ids or owned_syllabus_ids):
+        return candidates_by_version, legacy_candidates_by_syllabus
+    filters = []
+    if authored_version_ids:
+        filters.append(AssessmentCandidate.version_id.in_(authored_version_ids))
+    if owned_syllabus_ids:
+        filters.append(
+            AssessmentCandidate.syllabus_id.in_(owned_syllabus_ids)
+            & AssessmentCandidate.version_id.is_(None)
+        )
+    candidate_rows = db.scalars(
+        select(AssessmentCandidate)
+        .where(or_(*filters))
+        .order_by(AssessmentCandidate.order.asc(), AssessmentCandidate.id.asc())
+    ).all()
+    for candidate in candidate_rows:
+        serialized = _serialize_candidate(candidate)
+        if candidate.version_id is not None:
+            candidates_by_version.setdefault(candidate.version_id, []).append(serialized)
+        else:
+            legacy_candidates_by_syllabus.setdefault(candidate.syllabus_id, []).append(serialized)
+    return candidates_by_version, legacy_candidates_by_syllabus
+
+
+def _export_votes(db: Session, inspector, schema: str | None, user_id: UUID) -> list[dict[str, Any]]:
+    if not inspector.has_table("votos_avaliacao", schema=schema):
+        return []
+    votes_table = table(
+        "votos_avaliacao",
+        column("user_id", Uuid(as_uuid=True)),
+        column("avaliacao_id", Uuid(as_uuid=True)),
+        column("valor"),
+        column("criado_em"),
+        column("atualizado_em"),
+        schema=schema,
+    )
+    vote_rows = db.execute(
+        select(
+            votes_table.c.avaliacao_id,
+            votes_table.c.valor,
+            votes_table.c.criado_em,
+            votes_table.c.atualizado_em,
+        )
+        .where(votes_table.c.user_id == user_id)
+        .order_by(votes_table.c.criado_em.desc())
+    ).mappings().all()
+    return [
+        {
+            "candidate_id": _iso(row["avaliacao_id"]),
+            "value": row["valor"],
+            "created_at": _iso(row["criado_em"]),
+            "updated_at": _iso(row["atualizado_em"]),
+        }
+        for row in vote_rows
+    ]
+
+
+def _export_notifications(db: Session, inspector, schema: str | None, user_id: UUID) -> list[dict[str, Any]]:
+    if not inspector.has_table("notificacoes", schema=schema):
+        return []
+    notif_table = table(
+        "notificacoes",
+        column("id", Uuid(as_uuid=True)),
+        column("usuario_id", Uuid(as_uuid=True)),
+        column("evento_id", Uuid(as_uuid=True)),
+        column("tipo"),
+        column("titulo_evento"),
+        column("justificativa"),
+        column("criado_em"),
+        column("lida_em"),
+        schema=schema,
+    )
+    notif_rows = db.execute(
+        select(
+            notif_table.c.id,
+            notif_table.c.evento_id,
+            notif_table.c.tipo,
+            notif_table.c.titulo_evento,
+            notif_table.c.justificativa,
+            notif_table.c.criado_em,
+            notif_table.c.lida_em,
+        )
+        .where(notif_table.c.usuario_id == user_id)
+        .order_by(notif_table.c.criado_em.desc())
+    ).mappings().all()
+    return [
+        {
+            "id": _iso(row["id"]),
+            "event_id": _iso(row["evento_id"]),
+            "type": row["tipo"],
+            "event_title": row["titulo_evento"],
+            "justification": row["justificativa"],
+            "created_at": _iso(row["criado_em"]),
+            "read_at": _iso(row["lida_em"]),
+        }
+        for row in notif_rows
+    ]
+
+
+def _export_import_operations(db: Session, user_id: UUID) -> list[dict[str, Any]]:
+    operation_rows = db.scalars(
+        select(ImportOperation)
+        .where(ImportOperation.user_id == user_id)
+        .order_by(ImportOperation.created_at.desc(), ImportOperation.id.asc())
+    ).all()
+    items_by_op: dict[UUID, list[dict[str, Any]]] = {}
+    if operation_rows:
+        op_ids = [op.id for op in operation_rows]
+        item_rows = db.scalars(
+            select(ImportItem)
+            .where(ImportItem.operation_id.in_(op_ids))
+            .order_by(ImportItem.operation_id.asc(), ImportItem.candidate_id.asc())
+        ).all()
+        for item in item_rows:
+            items_by_op.setdefault(item.operation_id, []).append(
+                {
+                    "candidate_id": str(item.candidate_id),
+                    "event_id": _iso(item.event_id),
+                    "result": item.result,
+                    "candidate_type": item.candidate_type,
+                }
+            )
+    return [
+        {
+            "id": str(op.id),
+            "version_id": _iso(op.version_id),
+            "created_at": _iso(op.created_at),
+            "items": items_by_op.get(op.id, []),
+        }
+        for op in operation_rows
+    ]
+
+
 def collect_user_export_data(db: Session, user: CurrentUser) -> dict[str, Any]:
     profile = db.get(Profile, user.id)
     profile_data = {
@@ -269,28 +405,9 @@ def collect_user_export_data(db: Session, user: CurrentUser) -> dict[str, Any]:
     ).all()
     authored_version_ids = [row.id for row in authored_versions]
 
-    candidates_by_version: dict[UUID, list[dict[str, Any]]] = {}
-    legacy_candidates_by_syllabus: dict[UUID, list[dict[str, Any]]] = {}
-    if authored_version_ids or owned_syllabus_ids:
-        filters = []
-        if authored_version_ids:
-            filters.append(AssessmentCandidate.version_id.in_(authored_version_ids))
-        if owned_syllabus_ids:
-            filters.append(
-                AssessmentCandidate.syllabus_id.in_(owned_syllabus_ids)
-                & AssessmentCandidate.version_id.is_(None)
-            )
-        candidate_rows = db.scalars(
-            select(AssessmentCandidate)
-            .where(or_(*filters))
-            .order_by(AssessmentCandidate.order.asc(), AssessmentCandidate.id.asc())
-        ).all()
-        for candidate in candidate_rows:
-            serialized = _serialize_candidate(candidate)
-            if candidate.version_id is not None:
-                candidates_by_version.setdefault(candidate.version_id, []).append(serialized)
-            else:
-                legacy_candidates_by_syllabus.setdefault(candidate.syllabus_id, []).append(serialized)
+    candidates_by_version, legacy_candidates_by_syllabus = _export_candidates(
+        db, authored_version_ids, owned_syllabus_ids
+    )
 
     authored_versions_by_syllabus: dict[UUID, list[dict[str, Any]]] = {}
     authored_plan_versions: list[dict[str, Any]] = []
@@ -334,112 +451,14 @@ def collect_user_export_data(db: Session, user: CurrentUser) -> dict[str, Any]:
         for row in syllabus_rows
     ]
 
-    operation_rows = db.scalars(
-        select(ImportOperation)
-        .where(ImportOperation.user_id == user.id)
-        .order_by(ImportOperation.created_at.desc(), ImportOperation.id.asc())
-    ).all()
-    items_by_op: dict[UUID, list[dict[str, Any]]] = {}
-    if operation_rows:
-        op_ids = [op.id for op in operation_rows]
-        item_rows = db.scalars(
-            select(ImportItem)
-            .where(ImportItem.operation_id.in_(op_ids))
-            .order_by(ImportItem.operation_id.asc(), ImportItem.candidate_id.asc())
-        ).all()
-        for item in item_rows:
-            items_by_op.setdefault(item.operation_id, []).append(
-                {
-                    "candidate_id": str(item.candidate_id),
-                    "event_id": _iso(item.event_id),
-                    "result": item.result,
-                    "candidate_type": item.candidate_type,
-                }
-            )
-    import_operations = [
-        {
-            "id": str(op.id),
-            "version_id": _iso(op.version_id),
-            "created_at": _iso(op.created_at),
-            "items": items_by_op.get(op.id, []),
-        }
-        for op in operation_rows
-    ]
+    import_operations = _export_import_operations(db, user.id)
 
     bind = db.get_bind()
     inspector = inspect(bind)
     schema = "public" if bind.dialect.name == "postgresql" else None
 
-    votes: list[dict[str, Any]] = []
-    if inspector.has_table("votos_avaliacao", schema=schema):
-        votes_table = table(
-            "votos_avaliacao",
-            column("user_id", Uuid(as_uuid=True)),
-            column("avaliacao_id", Uuid(as_uuid=True)),
-            column("valor"),
-            column("criado_em"),
-            column("atualizado_em"),
-            schema=schema,
-        )
-        vote_rows = db.execute(
-            select(
-                votes_table.c.avaliacao_id,
-                votes_table.c.valor,
-                votes_table.c.criado_em,
-                votes_table.c.atualizado_em,
-            )
-            .where(votes_table.c.user_id == user.id)
-            .order_by(votes_table.c.criado_em.desc())
-        ).mappings().all()
-        votes = [
-            {
-                "candidate_id": _iso(row["avaliacao_id"]),
-                "value": row["valor"],
-                "created_at": _iso(row["criado_em"]),
-                "updated_at": _iso(row["atualizado_em"]),
-            }
-            for row in vote_rows
-        ]
-
-    notifications: list[dict[str, Any]] = []
-    if inspector.has_table("notificacoes", schema=schema):
-        notif_table = table(
-            "notificacoes",
-            column("id", Uuid(as_uuid=True)),
-            column("usuario_id", Uuid(as_uuid=True)),
-            column("evento_id", Uuid(as_uuid=True)),
-            column("tipo"),
-            column("titulo_evento"),
-            column("justificativa"),
-            column("criado_em"),
-            column("lida_em"),
-            schema=schema,
-        )
-        notif_rows = db.execute(
-            select(
-                notif_table.c.id,
-                notif_table.c.evento_id,
-                notif_table.c.tipo,
-                notif_table.c.titulo_evento,
-                notif_table.c.justificativa,
-                notif_table.c.criado_em,
-                notif_table.c.lida_em,
-            )
-            .where(notif_table.c.usuario_id == user.id)
-            .order_by(notif_table.c.criado_em.desc())
-        ).mappings().all()
-        notifications = [
-            {
-                "id": _iso(row["id"]),
-                "event_id": _iso(row["evento_id"]),
-                "type": row["tipo"],
-                "event_title": row["titulo_evento"],
-                "justification": row["justificativa"],
-                "created_at": _iso(row["criado_em"]),
-                "read_at": _iso(row["lida_em"]),
-            }
-            for row in notif_rows
-        ]
+    votes = _export_votes(db, inspector, schema, user.id)
+    notifications = _export_notifications(db, inspector, schema, user.id)
 
     acceptance_rows = db.scalars(
         select(TermAcceptance)
@@ -538,27 +557,31 @@ def collect_user_export_data(db: Session, user: CurrentUser) -> dict[str, Any]:
     }
 
 
+def _prepare_postgresql_account_deletion(db: Session, user_id: UUID) -> tuple[UUID, list[str]]:
+    try:
+        row = db.execute(
+            text("select exclusao_id, caminhos_arquivos from public.preparar_exclusao_conta(:user_id)"),
+            {"user_id": user_id},
+        ).one()
+        db.commit()
+        return row.exclusao_id, list(row.caminhos_arquivos or [])
+    except DBAPIError as exc:
+        db.rollback()
+        sqlstate = getattr(exc.orig, "sqlstate", None)
+        if sqlstate == "55000":
+            raise HTTPException(
+                status_code=409,
+                detail="O último administrador não pode excluir a própria conta.",
+            ) from None
+        if sqlstate == "P0002":
+            raise HTTPException(status_code=404, detail="Conta não encontrada.") from None
+        raise
+
+
 def prepare_account_deletion(db: Session, user_id: UUID) -> tuple[UUID, list[str]]:
     dialect = db.get_bind().dialect.name
     if dialect == "postgresql":
-        try:
-            row = db.execute(
-                text("select exclusao_id, caminhos_arquivos from public.preparar_exclusao_conta(:user_id)"),
-                {"user_id": user_id},
-            ).one()
-            db.commit()
-            return row.exclusao_id, list(row.caminhos_arquivos or [])
-        except DBAPIError as exc:
-            db.rollback()
-            sqlstate = getattr(exc.orig, "sqlstate", None)
-            if sqlstate == "55000":
-                raise HTTPException(
-                    status_code=409,
-                    detail="O último administrador não pode excluir a própria conta.",
-                ) from None
-            if sqlstate == "P0002":
-                raise HTTPException(status_code=404, detail="Conta não encontrada.") from None
-            raise
+        return _prepare_postgresql_account_deletion(db, user_id)
 
     profile = db.get(Profile, user_id)
     if profile is None:

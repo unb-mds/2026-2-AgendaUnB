@@ -38,12 +38,17 @@ export default function AuthDialog({ mode, setMode }) {
   useEffect(() => {
     const element = dialog.current;
     const trigger = document.activeElement;
+    const handleBackdrop = (event) => {
+      if (event.target === element && !busy.current) setMode(null);
+    };
     element.showModal();
+    element.addEventListener('click', handleBackdrop);
     return () => {
+      element.removeEventListener('click', handleBackdrop);
       element.close();
       trigger?.focus();
     };
-  }, []);
+  }, [setMode]);
 
   useEffect(() => {
     heading.current?.focus();
@@ -83,6 +88,64 @@ export default function AuthDialog({ mode, setMode }) {
     setNow(time);
   }
 
+  async function runPrimaryAuthFlow(formData) {
+    const password = formData.get('password');
+    const result = signup
+      ? await signUpWithEmail({ email, password, nomeCompleto: formData.get('name'), papel: role })
+      : await signInWithEmail(email, password);
+    if (result.error) {
+      setError(result.error);
+      return;
+    }
+    if (result.needsConfirmation || (signup && !result.signedIn)) {
+      if (signup) await markPendingSignupLegal(email);
+      changeMode('confirm');
+      if (signup) {
+        startCooldown('confirm');
+        setMessage('Se o cadastro estiver pendente, enviamos um link de confirmação.');
+      } else {
+        setMessage('Confirme seu e-mail para entrar. Você pode solicitar outro link abaixo.');
+      }
+      return;
+    }
+    if (signup) {
+      const docs = await accountApi.getLegalDocuments().catch(() => null);
+      if (docs) await accountApi.acceptPendingLegalDocuments(docs).catch(() => null);
+    } else {
+      await flushPendingSignupLegal(email).catch(() => null);
+    }
+    setMode(null);
+    void navigate('/eventos');
+  }
+
+  async function runResendAuthFlow() {
+    const result = await (mode === 'confirm' ? sendConfirmation(email) : sendRecovery(email));
+    if (!result.error || result.rateLimited) startCooldown(mode);
+    if (result.error) {
+      setError(result.error);
+      return;
+    }
+    setMessage(mode === 'confirm'
+      ? 'Se o cadastro estiver pendente, enviamos outro link de confirmação.'
+      : 'Se houver uma conta com esse e-mail, você receberá um link para redefinir a senha.');
+  }
+
+  function validateSignupSubmission(formElement, formData) {
+    if (!signup) return true;
+    const issue = validateNewPassword(formData.get('password'), formData.get('confirmation'));
+    if (issue) {
+      setPasswordError(issue);
+      formElement.elements.confirmation.focus();
+      return false;
+    }
+    if (!legalAccepted) {
+      setLegalError('Aceite os Termos de Uso e a Política de Privacidade para criar sua conta.');
+      legalCheckbox.current?.focus();
+      return false;
+    }
+    return true;
+  }
+
   async function submit(event) {
     event.preventDefault();
     if (busy.current || (emailFlow && seconds)) return;
@@ -91,60 +154,15 @@ export default function AuthDialog({ mode, setMode }) {
     setLegalError('');
     setMessage('');
     const form = new FormData(event.currentTarget);
-    const password = form.get('password');
-    if (signup) {
-      const issue = validateNewPassword(password, form.get('confirmation'));
-      if (issue) {
-        setPasswordError(issue);
-        event.currentTarget.elements.confirmation.focus();
-        return;
-      }
-      if (!legalAccepted) {
-        setLegalError('Aceite os Termos de Uso e a Política de Privacidade para criar sua conta.');
-        legalCheckbox.current?.focus();
-        return;
-      }
-    }
+    if (!validateSignupSubmission(event.currentTarget, form)) return;
 
     busy.current = true;
     setSending(true);
     try {
       if (signup || login) {
-        const result = signup
-          ? await signUpWithEmail({ email, password, nomeCompleto: form.get('name'), papel: role })
-          : await signInWithEmail(email, password);
-        if (result.error) {
-          setError(result.error);
-        } else if (result.needsConfirmation || (signup && !result.signedIn)) {
-          if (signup) {
-            await markPendingSignupLegal(email);
-          }
-          changeMode('confirm');
-          if (signup) {
-            startCooldown('confirm');
-            setMessage('Se o cadastro estiver pendente, enviamos um link de confirmação.');
-          } else {
-            setMessage('Confirme seu e-mail para entrar. Você pode solicitar outro link abaixo.');
-          }
-        } else {
-          if (signup) {
-            const docs = await accountApi.getLegalDocuments().catch(() => null);
-            if (docs) {
-              await accountApi.acceptPendingLegalDocuments(docs).catch(() => null);
-            }
-          } else {
-            await flushPendingSignupLegal(email).catch(() => null);
-          }
-          setMode(null);
-          navigate('/eventos');
-        }
+        await runPrimaryAuthFlow(form);
       } else {
-        const result = await (mode === 'confirm' ? sendConfirmation(email) : sendRecovery(email));
-        if (!result.error || result.rateLimited) startCooldown(mode);
-        if (result.error) setError(result.error);
-        else setMessage(mode === 'confirm'
-          ? 'Se o cadastro estiver pendente, enviamos outro link de confirmação.'
-          : 'Se houver uma conta com esse e-mail, você receberá um link para redefinir a senha.');
+        await runResendAuthFlow();
       }
     } catch {
       setError('Não foi possível concluir a solicitação. Verifique sua conexão e tente novamente.');
@@ -177,7 +195,6 @@ export default function AuthDialog({ mode, setMode }) {
     <dialog
       className="modal-box auth-dialog" ref={dialog} aria-labelledby="auth-dialog-title"
       onCancel={event => { event.preventDefault(); if (!busy.current) setMode(null); }}
-      onClick={event => { if (event.target === event.currentTarget && !busy.current) setMode(null); }}
     >
       <div className="auth-dialog-content">
         <button type="button" className="modal-close" aria-label="Fechar" disabled={sending} onClick={() => setMode(null)}>
@@ -190,13 +207,13 @@ export default function AuthDialog({ mode, setMode }) {
         <form key={mode} onSubmit={submit}>
           {signup && (
             <>
-              <div className="role-selector" role="group" aria-label="Perfil da conta">
+              <fieldset className="role-selector" aria-label="Perfil da conta">
                 {[['student', 'Estudante'], ['professor', 'Professor']].map(([value, label]) => (
                   <button key={value} type="button" disabled={sending} aria-pressed={role === value}
                     className={role === value ? 'modal-btn-secondary-on' : 'modal-btn-secondary-off'}
                     onClick={() => setRole(value)}>{label}</button>
                 ))}
-              </div>
+              </fieldset>
               <div className="modal-input-group">
                 <label className="modal-label" htmlFor="auth-name">Nome completo</label>
                 <input id="auth-name" name="name" className="modal-input" autoComplete="name" required minLength={2} />
@@ -252,7 +269,7 @@ export default function AuthDialog({ mode, setMode }) {
           )}
           {login && <button type="button" className="auth-link" disabled={sending} onClick={() => changeMode('recover')}>Esqueci minha senha</button>}
           {error && <p className="auth-error" role="alert">{error}</p>}
-          {message && <p className="auth-description" role="status">{message}</p>}
+          {message && <output className="auth-description">{message}</output>}
           <button className="modal-btn-primary" type="submit" disabled={sending || (emailFlow && seconds > 0)}>
             {sending ? 'Aguarde…' : action}
           </button>

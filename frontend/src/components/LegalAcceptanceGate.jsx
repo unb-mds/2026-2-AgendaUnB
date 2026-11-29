@@ -209,7 +209,7 @@ export default function LegalAcceptanceGate() {
       </dialog>
 
       {dismissed && (
-        <aside className="legal-gate-banner" role="status" aria-label="Documentos pendentes">
+        <output className="legal-gate-banner" aria-label="Documentos pendentes">
           <p>Há documentos legais pendentes de aceite na sua conta.</p>
           <div className="legal-gate-banner-actions">
             <button type="button" className="manage-button primary" onClick={() => setDismissed(false)}>
@@ -219,7 +219,7 @@ export default function LegalAcceptanceGate() {
               Configurações
             </Link>
           </div>
-        </aside>
+        </output>
       )}
     </>
   );

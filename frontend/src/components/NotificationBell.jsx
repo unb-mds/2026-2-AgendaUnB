@@ -52,8 +52,8 @@ export default function NotificationBell({ userId, showModeration }) {
       } catch (err) { if (active && version === sequence.current) setError(err.message); }
       finally { if (active && version === sequence.current) setLoading(false); }
     };
-    load();
-    const refresh = () => { if (!document.hidden) load(true); };
+    void load();
+    const refresh = () => { if (!document.hidden) void load(true); };
     const timer = setInterval(refresh, 30000);
     window.addEventListener('suggestion-submitted', refresh); window.addEventListener('focus', refresh);
     return () => { active = false; clearInterval(timer); window.removeEventListener('suggestion-submitted', refresh); window.removeEventListener('focus', refresh); };
@@ -66,24 +66,25 @@ export default function NotificationBell({ userId, showModeration }) {
     finally { setBusy(false); }
   };
   const unread = showModeration ? result.unread : 0;
+  const unreadSuffix = unread ? `, avisos de sugestões não lidos (${unread})` : '';
   const showReminders = !showModeration || section === 'reminders';
   return <div className="notification-anchor" ref={containerRef}>
-    <button ref={buttonRef} className="manage-icon-button notification-bell" aria-label={`Notificações${unread ? `, avisos de sugestões não lidos (${unread})` : ''}`}
+    <button ref={buttonRef} className="manage-icon-button notification-bell" aria-label={`Notificações${unreadSuffix}`}
       aria-haspopup="dialog" aria-controls={open ? panelId : undefined} aria-expanded={open} onClick={() => setOpen(value => !value)} title="Notificações">
       <Icon>notifications</Icon>{unread > 0 && <span className="notification-count" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
     </button>
-    {open && <section id={panelId} className="notification-popover" role="dialog" aria-label="Notificações">
+    {open && <dialog open id={panelId} className="notification-popover" aria-label="Notificações">
       <header className="notification-popover-header"><h2>Notificações</h2></header>
-      {showModeration && <div className="management-tabs notification-sections" role="group" aria-label="Tipo de notificação">
+      {showModeration && <fieldset className="management-tabs notification-sections" aria-label="Tipo de notificação">
         <button type="button" className={showReminders ? 'active' : ''} aria-pressed={showReminders}
           onClick={() => setSection('reminders')}>Lembretes</button>
         <button type="button" className={showReminders ? '' : 'active'} aria-pressed={!showReminders}
           onClick={() => setSection('suggestions')}>Sugestões{unread > 0 && <span className="management-count">({unread})</span>}</button>
-      </div>}
+      </fieldset>}
       <div className="notification-popover-body">
       {showReminders ? <ReminderList /> : <>
       <Feedback error={error} onRetry={() => setRevision(v => v + 1)} />
-      {loading ? <div className="notification-empty" role="status">Carregando notificações…</div> : <>
+      {loading ? <output className="notification-empty">Carregando notificações…</output> : <>
         {!!result.items.some(item => !item.lida_em) && <button className="manage-button notification-mark" disabled={busy}
           onClick={() => markRead(result.items.filter(item => !item.lida_em).map(item => item.id))}>Marcar esta página como lida</button>}
         {!result.items.length && !error && <p className="notification-empty">Nenhuma notificação por enquanto.</p>}
@@ -101,6 +102,6 @@ export default function NotificationBell({ userId, showModeration }) {
       </>}
       </>}
       </div>
-    </section>}
+    </dialog>}
   </div>;
 }

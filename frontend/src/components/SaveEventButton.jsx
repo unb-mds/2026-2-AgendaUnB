@@ -54,6 +54,10 @@ export default function SaveEventButton({ eventId, user, onSavedChange = null })
     return <p className="save-event-feedback"><Link to="/?auth=login">Entre na sua conta</Link> para adicionar este evento aos seus eventos.</p>;
   }
 
+  let actionLabel = saved ? 'Remover dos meus eventos' : 'Adicionar aos meus eventos';
+  if (loading) actionLabel = 'Consultando sua agenda…';
+  else if (saving) actionLabel = 'Atualizando agenda…';
+
   return (
     <div className="save-event-controls">
       {loadError ? (
@@ -64,11 +68,11 @@ export default function SaveEventButton({ eventId, user, onSavedChange = null })
       ) : (
         <button type="button" className={saved ? 'ds-btn-secondary' : 'ds-btn-primary'} disabled={loading || saving} onClick={toggleSaved}>
           <span className="material-symbols-outlined" aria-hidden="true">{saved ? 'bookmark_remove' : 'bookmark_add'}</span>
-          {loading ? 'Consultando sua agenda…' : saving ? 'Atualizando agenda…' : saved ? 'Remover dos meus eventos' : 'Adicionar aos meus eventos'}
+          {actionLabel}
         </button>
       )}
       {error && <p className="save-event-feedback" role="alert">{error}</p>}
-      {message && <p className="save-event-feedback" role="status">{message} <Link to="/eventos?aba=meus">Ver meus eventos</Link></p>}
+      {message && <output className="save-event-feedback">{message} <Link to="/eventos?aba=meus">Ver meus eventos</Link></output>}
     </div>
   );
 }

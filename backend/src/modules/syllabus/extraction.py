@@ -136,6 +136,27 @@ def _tokens_match_same_line(evidence_tokens: list[str], source_raw: str) -> bool
     return False
 
 
+def _find_token_segment(source_tokens: list[str], start_pos: int, toks: list[str], max_gap: int) -> int | None:
+    n = len(toks)
+    for start in range(start_pos, len(source_tokens)):
+        step = _match_token_at(source_tokens, start, toks[0])
+        if not step:
+            continue
+        si = start + step
+        ti = 1
+        max_end = min(len(source_tokens), start + n + max_gap)
+        while ti < n and si < max_end:
+            consumed = _match_token_at(source_tokens, si, toks[ti])
+            if consumed and si + consumed <= max_end:
+                ti += 1
+                si += consumed
+            else:
+                si += 1
+        if ti == n:
+            return si
+    return None
+
+
 def _evidence_in_source(evidence_raw: str, source_raw: str, *, max_gap: int = 8, allow_same_line: bool = True) -> bool:
     norm_evidence = normalize(evidence_raw)
     norm_source = normalize(source_raw)
@@ -151,25 +172,7 @@ def _evidence_in_source(evidence_raw: str, source_raw: str, *, max_gap: int = 8,
     pos = 0
     matched_ordered = True
     for toks in seg_tokens:
-        n = len(toks)
-        found_end = None
-        for start in range(pos, len(source_tokens)):
-            step = _match_token_at(source_tokens, start, toks[0])
-            if not step:
-                continue
-            si = start + step
-            ti = 1
-            max_end = min(len(source_tokens), start + n + max_gap)
-            while ti < n and si < max_end:
-                consumed = _match_token_at(source_tokens, si, toks[ti])
-                if consumed and si + consumed <= max_end:
-                    ti += 1
-                    si += consumed
-                else:
-                    si += 1
-            if ti == n:
-                found_end = si
-                break
+        found_end = _find_token_segment(source_tokens, pos, toks, max_gap)
         if found_end is None:
             matched_ordered = False
             break
@@ -213,9 +216,9 @@ SHORT_MONTHS = "jan fev mar abr mai jun jul ago set out nov dez".split()
 _TIME_EXPR = r"(\d{1,2})\s*(?::(\d{2})|h(?:(?:\s*(\d{2}))?(?:\s*min\b)?|s\b|rs\b|oras?\b)(?![a-z]))"
 _TIME_END_GUARD = r"(?![\d:]|\s*/\s*\d|-\d{2}-\d{2,4}|\.\d{2}\.\d{2,4})"
 _TIME_RE = re.compile(rf"(?<![\d:]){_TIME_EXPR}{_TIME_END_GUARD}", re.IGNORECASE)
-_DURATION_LENGTH_RE = re.compile(
-    r"\b(?:dura[çc][ãa]o(?:\s+de)?|prazo(?:\s+de)?|em\s+at[eé]|por)\s+\d{1,2}\s*(?:h\b|hs\b|horas?\b)",
-    re.IGNORECASE,
+_DURATION_LENGTH_PATTERNS = (
+    re.compile(r"\b(?:dura[çc][ãa]o|prazo)(?:\s+de)?\s+\d{1,2}\s*h(?:s|oras?)?\b", re.IGNORECASE),
+    re.compile(r"\b(?:em\s+at[eé]|por)\s+\d{1,2}\s*h(?:s|oras?)?\b", re.IGNORECASE),
 )
 _DURATION_RANGE_RE = re.compile(
     rf"(?<![\d:])(?:das?\s+|de\s+)?{_TIME_EXPR}\s*(?:[àa]s?|at[eé](?:\s+[àa]s?)?)\s*{_TIME_EXPR}{_TIME_END_GUARD}",
@@ -225,8 +228,8 @@ _BARE_START_DURATION_RE = re.compile(
     rf"\bdas?\s+(\d{{1,2}})\s*(?:[àa]s?|at[eé](?:\s+[àa]s?)?)\s*{_TIME_EXPR}{_TIME_END_GUARD}",
     re.IGNORECASE,
 )
-_STRUCTURED_TITLE_RE = re.compile(
-    r"^(prova|avalia[çc][ãa]o|exame|trabalho|entrega|projeto|semin[áa]rio)(?:\s+(\d+))?\s*[-–—:]\s*(.+)$",
+_STRUCTURED_TITLE_PREFIX_RE = re.compile(
+    r"^(prova|avalia[çc][ãa]o|exame|trabalho|entrega|projeto|semin[áa]rio)(?:[ \t]+\d{1,4})?[ \t]*[-–—:][ \t]*",
     re.IGNORECASE,
 )
 _STRUCTURED_PREFIX_BY_KIND = {
@@ -234,43 +237,79 @@ _STRUCTURED_PREFIX_BY_KIND = {
     "trabalho": {"trabalho", "entrega", "projeto", "seminário", "seminario"},
 }
 _ORDINAL_TITLE_RE = re.compile(r"^(prova|trabalho)\s+[1-9]\d{0,2}$")
-_ASSESSMENT_MARKER = {
-    "prova": re.compile(r"\b(provas?|exames?|p[1-9]|pf|ps|substitutiva|avalia(?:ç|c)[ãa]o|avalia(?:ç|c)[õo]es)\b"),
-    "trabalho": re.compile(r"\b(trabalhos?|t[1-9]|entregas?\s+avaliativas?|projetos?\s+(?:final|avaliativos?)|semin[áa]rios?\s+avaliativos?|relat[óo]rios?\s+avaliativos?)\b"),
+_ASSESSMENT_MARKERS = {
+    "prova": (
+        re.compile(r"\b(provas?|exames?|p[1-9]|pf|ps|substitutiva)\b"),
+        re.compile(r"\bavalia[çc](?:[ãa]o|[õo]es)\b"),
+    ),
+    "trabalho": (
+        re.compile(r"\b(trabalhos?|t[1-9]|entregas?\s+avaliativas?)\b"),
+        re.compile(r"\bprojetos?\s+(?:final|avaliativos?)\b"),
+        re.compile(r"\b(?:semin[áa]rios?|relat[óo]rios?)\s+avaliativos?\b"),
+    ),
 }
-_VERBOSE_TITLE_VERB_RE = re.compile(
-    r"\b(?:ser[áa]\s+(?:realizada?|aplicada?|feita|a\s+de)|ocorrer[áa]|acontecer[áa]|foi\s+definid[ao]|marcad[ao]\s+para|est[áa]\s+agendad[ao]|encerrando\s+o\s+ciclo|teremos\s+a\s+(?:prova|avalia[çc][ãa]o))\b",
+_VERBOSE_TITLE_VERB_PATTERNS = (
+    re.compile(r"\bser[áa]\s+(?:realizada?|aplicada?|feita|a\s+de)\b", re.IGNORECASE),
+    re.compile(r"\b(?:ocorrer[áa]|acontecer[áa]|foi\s+definid[ao]|encerrando\s+o\s+ciclo)\b", re.IGNORECASE),
+    re.compile(r"\b(?:marcad[ao]\s+para|est[áa]\s+agendad[ao]|teremos\s+a\s+(?:prova|avalia[çc][ãa]o))\b", re.IGNORECASE),
+)
+_ASSESSMENT_NOUN_RE = re.compile(r"\b(?:avalia[çc][ãa]o|prova|exame|trabalho)\b", re.IGNORECASE)
+_ASSESSMENT_MODIFIERS_RE = re.compile(
+    r"^(?:\s+(?:te[óo]ric[ao]|pr[áa]tic[ao]|escrit[ao]|regular|final|parcial|substitutiva|individual))*\s+"
+    r"(?:ser[áa]\s+(?:a\s+)?)?(?:de|da|do|sobre)\s+",
     re.IGNORECASE,
 )
-_SUBJECT_AFTER_ASSESSMENT_RE = re.compile(
-    r"\b(?:avalia[çc][ãa]o|prova|exame|trabalho)(?:\s+(?:te[óo]ric[ao]|pr[áa]tic[ao]|escrit[ao]|regular|final|parcial|substitutiva|individual))*\s+(?:ser[áa]\s+(?:a\s+)?)?(?:de|da|do|sobre)\s+(.+)",
-    re.IGNORECASE,
-)
-_TRAILING_CLAUSE_RE = re.compile(
-    r"\s*(?:,|;|\.|(?:\b(?:ser[áa]|ocorrer[áa]|acontecer[áa]|foi\s+definid[ao]|marcad[ao]|agendad[ao]|que\s+ocorrer[áa]|no\s+dia|em\s+\d|na\s+(?:segunda|ter[çc]a|quarta|quinta|sexta|s[áa]bado|domingo|sala)|no\s+(?:audit[óo]rio|laborat[óo]rio|bloco)|das?\s+\d|[àa]s?\s+\d))).*$",
-    re.IGNORECASE,
+_TRAILING_CLAUSE_MARKERS = (
+    re.compile(r"[,;.]"),
+    re.compile(r"\b(?:ser[áa]|ocorrer[áa]|acontecer[áa]|foi\s+definid[ao]|marcad[ao]|agendad[ao]|que\s+ocorrer[áa])\b", re.IGNORECASE),
+    re.compile(r"\b(?:no\s+dia|em\s+\d|das?\s+\d|[àa]s?\s+\d)", re.IGNORECASE),
+    re.compile(r"\b(?:na\s+(?:segunda|ter[çc]a|quarta|quinta|sexta|s[áa]bado|domingo|sala)|no\s+(?:audit[óo]rio|laborat[óo]rio|bloco))\b", re.IGNORECASE),
 )
 _EXPLICIT_FIXED_LABEL_RE = re.compile(r"\b(?:prova\s+\d+|trabalho\s+\d+|p[1-9]\b|t[1-9]\b)", re.IGNORECASE)
-_NAMED_LABEL_RE = re.compile(
-    r"\b(?:prova\s+(?:\d+|substitutiva|final|de\s+segunda\s+chamada)|trabalho\s+(?:\d+|final))\b",
-    re.IGNORECASE,
+_NAMED_LABEL_PATTERNS = (
+    re.compile(r"\bprova\s+(?:\d+|substitutiva|final|de\s+segunda\s+chamada)\b", re.IGNORECASE),
+    re.compile(r"\btrabalho\s+(?:\d+|final)\b", re.IGNORECASE),
 )
 _SUBJECT_HEADER_RE = re.compile(
     r"^[ \t|#]*(?:disciplina|mat[ée]ria|componente curricular)(?:[ \t]*[:=|–—-][ \t]*|\t+)([^|\n\r]+)",
     re.IGNORECASE | re.MULTILINE,
 )
 _SUBJECT_CODE_RE = re.compile(r"^[A-Z]{2,}\d{3,}(?:[ \t]*[-–—:][ \t]*|\s+|$)")
-_SUBJECT_ALIAS_RE = re.compile(r"(?:\s+[-–—]\s+([A-Z][A-Z0-9]{1,14})|\s*\(([A-Z][A-Z0-9]{1,14})\))$")
+_SUBJECT_ALIAS_PATTERNS = (
+    re.compile(r"[ \t]+[-–—][ \t]+([A-Z][A-Z0-9]{1,14})$"),
+    re.compile(r"[ \t]*\(([A-Z][A-Z0-9]{1,14})\)$"),
+)
 _SUBJECT_CONNECTORS = frozenset("a as o os à às ao aos de da das do dos e em na nas no nos para por com ou".split())
-_TITLE_SUFFIX_RE = re.compile(r"^(.+?)\s+[-–—:]\s+(.+)$")
+_TITLE_SUFFIX_SEPARATORS = frozenset("-–—:")
 _UNCERTAIN_TIME_RE = re.compile(
-    r"\bhor(?:a\b|[áa]rio\b)\s*:?\s*(?:a\s+(?:definir|confirmar)|indefinid[oa])\b",
+    r"\bhor(?:a\b|[áa]rio\b)(?:\s*:\s*|\s+)(?:a\s+(?:definir|confirmar)|indefinid[oa])\b",
     re.IGNORECASE,
 )
-_ADMIN_POLICY_RE = re.compile(
-    r"\b(?:pedidos?\s+de\s+segunda\s+chamada|protocolados?\s+na\s+secretaria|justificativa\s+documental|revis[ãa]o\s+de\s+men[çc][ãa]o)\b",
-    re.IGNORECASE,
+_ADMIN_POLICY_PATTERNS = (
+    re.compile(r"\b(?:pedidos?\s+de\s+segunda\s+chamada|protocolados?\s+na\s+secretaria)\b", re.IGNORECASE),
+    re.compile(r"\b(?:justificativa\s+documental|revis[ãa]o\s+de\s+men[çc][ãa]o)\b", re.IGNORECASE),
 )
+
+
+def _strip_duration_lengths(value: str) -> str:
+    cleaned = value
+    for pattern in _DURATION_LENGTH_PATTERNS:
+        cleaned = pattern.sub(" ", cleaned)
+    return cleaned
+
+
+def _has_assessment_marker(kind: Kind, text: str) -> bool:
+    return any(pattern.search(text) for pattern in _ASSESSMENT_MARKERS[kind])
+
+
+def _match_structured_title(text: str) -> tuple[str, str] | None:
+    match = _STRUCTURED_TITLE_PREFIX_RE.match(text)
+    if not match:
+        return None
+    tail = text[match.end():].strip()
+    if not tail:
+        return None
+    return match.group(1), tail
 
 
 def extract_reference_year(pages: list[TextPage]) -> int | None:
@@ -344,7 +383,7 @@ def _parse_time(hour_s: str, min1: str | None, min2: str | None) -> time | None:
 
 
 def times_in_evidence(value: str) -> set[time]:
-    cleaned = _DURATION_LENGTH_RE.sub(" ", value)
+    cleaned = _strip_duration_lengths(value)
     found = set()
     for match in _TIME_RE.finditer(cleaned):
         parsed = _parse_time(match[1], match[2], match[3])
@@ -353,28 +392,45 @@ def times_in_evidence(value: str) -> set[time]:
     return found
 
 
+def _bare_start_duration_hours(cleaned: str, hours: set[time]) -> tuple[set[time], time] | None:
+    bare_matches = list(_BARE_START_DURATION_RE.finditer(cleaned))
+    if len(bare_matches) != 1:
+        return None
+    bm = bare_matches[0]
+    start_t = _parse_time(bm[1], None, None)
+    end_t = _parse_time(bm[2], bm[3], bm[4])
+    if start_t is not None and end_t is not None and start_t < end_t and hours == {end_t}:
+        return {start_t, end_t}, start_t
+    return None
+
+
+def _duration_range_start(cleaned: str, hours: set[time]) -> time | None:
+    matches = list(_DURATION_RANGE_RE.finditer(cleaned))
+    if len(matches) != 1:
+        return None
+    m = matches[0]
+    start_t = _parse_time(m[1], m[2], m[3])
+    end_t = _parse_time(m[4], m[5], m[6])
+    if start_t is not None and end_t is not None and start_t < end_t and {start_t, end_t} == hours:
+        return start_t
+    return None
+
+
 def resolve_evidence_hours(value: str) -> tuple[set[time], time | None]:
     """Retorna (todos os horários encontrados, horário inicial inequívoco ou None)."""
-    cleaned = _DURATION_LENGTH_RE.sub(" ", value)
+    cleaned = _strip_duration_lengths(value)
     hours = times_in_evidence(cleaned)
-    if not re.search(r"\bou\b", cleaned.casefold()):
-        bare_matches = list(_BARE_START_DURATION_RE.finditer(cleaned))
-        if len(bare_matches) == 1:
-            bm = bare_matches[0]
-            start_t = _parse_time(bm[1], None, None)
-            end_t = _parse_time(bm[2], bm[3], bm[4])
-            if start_t is not None and end_t is not None and start_t < end_t and hours == {end_t}:
-                return {start_t, end_t}, start_t
+    has_or = bool(re.search(r"\bou\b", cleaned.casefold()))
+    if not has_or:
+        bare = _bare_start_duration_hours(cleaned, hours)
+        if bare is not None:
+            return bare
     if len(hours) <= 1:
         return hours, next(iter(hours), None)
-    if len(hours) == 2 and not re.search(r"\bou\b", cleaned.casefold()):
-        matches = list(_DURATION_RANGE_RE.finditer(cleaned))
-        if len(matches) == 1:
-            m = matches[0]
-            start_t = _parse_time(m[1], m[2], m[3])
-            end_t = _parse_time(m[4], m[5], m[6])
-            if start_t is not None and end_t is not None and start_t < end_t and {start_t, end_t} == hours:
-                return hours, start_t
+    if len(hours) == 2 and not has_or:
+        start_t = _duration_range_start(cleaned, hours)
+        if start_t is not None:
+            return hours, start_t
     return hours, None
 
 
@@ -389,26 +445,32 @@ def _without_split_accents(text: str) -> str:
     )
 
 
+def _dated_exam_from_line(line: str, pagina: int | None, year: int | None) -> CandidateData | None:
+    original = line.strip()
+    if len(original) > 1000:
+        return None
+    evidence = _unaccented(normalize(_without_split_accents(original)))
+    match = _DATED_EXAM_ROW_RE.fullmatch(evidence)
+    if match is None:
+        return None
+    dates = dates_in_evidence(evidence, default_year=year)
+    exam_date = next(iter(dates)) if len(dates) == 1 else None
+    if exam_date is not None and _WEEKDAYS[exam_date.weekday()] != match["weekday"]:
+        exam_date = None
+    return CandidateData(
+        titulo=match["label"].title(), tipo="prova", pagina_origem=pagina,
+        data_sugerida=exam_date.isoformat() if exam_date else None, trecho_origem=original,
+    )
+
+
 def _dated_exam_rows(pages: list[TextPage], year: int | None) -> list[CandidateData]:
     """Recupera provas de linhas que informam data numérica e dia da semana."""
     rows = []
     for page in pages:
         for line in page.texto.splitlines():
-            original = line.strip()
-            if len(original) > 1000:
-                continue
-            evidence = _unaccented(normalize(_without_split_accents(original)))
-            match = _DATED_EXAM_ROW_RE.fullmatch(evidence)
-            if match is None:
-                continue
-            dates = dates_in_evidence(evidence, default_year=year)
-            exam_date = next(iter(dates)) if len(dates) == 1 else None
-            if exam_date is not None and _WEEKDAYS[exam_date.weekday()] != match["weekday"]:
-                exam_date = None
-            rows.append(CandidateData(
-                titulo=match["label"].title(), tipo="prova", pagina_origem=page.pagina,
-                data_sugerida=exam_date.isoformat() if exam_date else None, trecho_origem=original,
-            ))
+            row = _dated_exam_from_line(line, page.pagina, year)
+            if row is not None:
+                rows.append(row)
     return rows
 
 
@@ -419,6 +481,35 @@ def _exam_row_key(item: CandidateData, dates: set[date]) -> tuple[int | None, st
     return item.pagina_origem, label, frozenset(dates)
 
 
+def _is_ordinal_char(text: str, index: int, char: str) -> bool:
+    if char not in ("a", "o") or index <= 0 or not text[index - 1].isdigit():
+        return False
+    return index + 1 == len(text) or not text[index + 1].isalnum()
+
+
+def _char_source_pattern(text: str, index: int, weekday_joins: set[int]) -> str:
+    char = text[index]
+    if index in weekday_joins:
+        return rf"(?:\s+|\s*{_SOURCE_DASH}\s*)"
+    if _is_ordinal_char(text, index, char):
+        ordinal_mark = "ª" if char == "a" else "º"
+        return rf"\s*[{char}{ordinal_mark}{_ACCENT_GROUPS[char]}]{_COMBINING_MARK}*"
+    if char in _ACCENT_GROUPS:
+        letters = rf"[{char}{_ACCENT_GROUPS[char]}]{_COMBINING_MARK}*"
+        marks = _PDF_SPACING_MARKS.get(char)
+        return rf"(?:{letters}|[{re.escape(marks)}]{char})" if marks else letters
+    if char == " ":
+        return r"\s+"
+    if char == "-":
+        return _SOURCE_DASH
+    if char == "/" and text[index - 1:index].isdigit() and text[index + 1:index + 2].isdigit():
+        return r"\s*/\s*"
+    if char in ('"', "\ufffd") and (text[index - 1:index].isalpha() or text[index + 1:index + 2].isalpha()):
+        # O provedor às vezes substitui uma letra acentuada por aspas ou U+FFFD.
+        return rf"(?:{re.escape(char)}|{_ACCENTED_LETTER})"
+    return re.escape(char)
+
+
 def _restore_source_excerpt(excerpt: str, source: str) -> str | None:
     """Recupera uma citação contínua, preservando os caracteres da página."""
     decoded = _ACCENT_MOJIBAKE_RE.sub(lambda match: _ACCENT_MOJIBAKE[match[0]], unescape(excerpt))
@@ -426,33 +517,7 @@ def _restore_source_excerpt(excerpt: str, source: str) -> str | None:
     if not text:
         return None
     weekday_joins = {match.start(1) for match in _WEEKDAY_JOIN_RE.finditer(text)}
-    parts = []
-    for index, char in enumerate(text):
-        if index in weekday_joins:
-            parts.append(rf"(?:\s+|\s*{_SOURCE_DASH}\s*)")
-        elif (
-            char in ("a", "o")
-            and index > 0
-            and text[index - 1].isdigit()
-            and (index + 1 == len(text) or not text[index + 1].isalnum())
-        ):
-            ordinal_mark = "ª" if char == "a" else "º"
-            parts.append(rf"\s*[{char}{ordinal_mark}{_ACCENT_GROUPS[char]}]{_COMBINING_MARK}*")
-        elif char in _ACCENT_GROUPS:
-            letters = rf"[{char}{_ACCENT_GROUPS[char]}]{_COMBINING_MARK}*"
-            marks = _PDF_SPACING_MARKS.get(char)
-            parts.append(rf"(?:{letters}|[{re.escape(marks)}]{char})" if marks else letters)
-        elif char == " ":
-            parts.append(r"\s+")
-        elif char == "-":
-            parts.append(_SOURCE_DASH)
-        elif char == "/" and text[index - 1:index].isdigit() and text[index + 1:index + 2].isdigit():
-            parts.append(r"\s*/\s*")
-        elif char in ('"', "\ufffd") and (text[index - 1:index].isalpha() or text[index + 1:index + 2].isalpha()):
-            # O provedor às vezes substitui uma letra acentuada por aspas ou �.
-            parts.append(rf"(?:{re.escape(char)}|{_ACCENTED_LETTER})")
-        else:
-            parts.append(re.escape(char))
+    parts = [_char_source_pattern(text, index, weekday_joins) for index in range(len(text))]
     pattern = re.compile(r"(?<!\w)" + "".join(parts) + r"(?!\w)", re.IGNORECASE)
     original = None
     for match in pattern.finditer(source):
@@ -481,11 +546,12 @@ def _discipline_from_document(sources: list[str], suggested: str | None) -> str 
 
 def _subject_name_and_alias(value: str) -> tuple[str, str | None]:
     name = value.strip()
-    match = _SUBJECT_ALIAS_RE.search(name)
-    if match:
-        alias = match[1] or match[2]
-        if not re.fullmatch(r"[IVX]+", alias):
-            return name[:match.start()].rstrip(), alias
+    for pattern in _SUBJECT_ALIAS_PATTERNS:
+        match = pattern.search(name)
+        if match:
+            alias = match[1]
+            if not re.fullmatch(r"[IVX]+", alias):
+                return name[:match.start()].rstrip(), alias
     return name, None
 
 
@@ -505,20 +571,36 @@ def _discipline_abbreviation(name: str) -> str:
     return "".join(initials)
 
 
+def _split_title_suffix(titulo: str) -> tuple[str, str] | None:
+    length = len(titulo)
+    for index, char in enumerate(titulo):
+        if char in _TITLE_SUFFIX_SEPARATORS and 0 < index < length - 1 and titulo[index - 1].isspace() and titulo[index + 1].isspace():
+            left = titulo[:index].rstrip()
+            right = titulo[index + 1:].lstrip()
+            return (left, right) if left and right else None
+    return None
+
+
 def _title_without_discipline(titulo: str, evidence: str, kind: Kind, subject: str, abbreviation: str) -> str:
-    match = _TITLE_SUFFIX_RE.fullmatch(titulo)
-    if match:
+    split = _split_title_suffix(titulo)
+    if split:
+        left, right = split
         subject_name, _ = _subject_name_and_alias(subject)
-        suffix_name, _ = _subject_name_and_alias(match[2])
+        suffix_name, _ = _subject_name_and_alias(right)
         accepted_suffixes = {normalize(_unaccented(value)) for value in (
             subject_name, _discipline_abbreviation(subject), abbreviation,
         )}
         if normalize(_unaccented(suffix_name)) in accepted_suffixes:
-            titulo = match[1]
+            titulo = left
     ordinal = _ORDINAL_TITLE_RE.fullmatch(normalize(titulo))
     if ordinal and ordinal[1] == kind:
-        labels = {" ".join(label.split()) for label in _NAMED_LABEL_RE.findall(evidence.replace("**", ""))
-                  if label.casefold().startswith(kind)}
+        cleaned_evidence = evidence.replace("**", "")
+        labels = {
+            " ".join(label.split())
+            for pattern in _NAMED_LABEL_PATTERNS
+            for label in pattern.findall(cleaned_evidence)
+            if label.casefold().startswith(kind)
+        }
         if len(labels) == 1:
             return next(iter(labels))
     return titulo
@@ -542,15 +624,14 @@ def _title_grounded_in_evidence(
         return (
             ordinal.group(1) == tipo
             and not _EXPLICIT_FIXED_LABEL_RE.search(trecho_origem)
-            and bool(_ASSESSMENT_MARKER[tipo].search(normalize(trecho_origem)))
+            and _has_assessment_marker(tipo, normalize(trecho_origem))
         )
-    match = _STRUCTURED_TITLE_RE.match(titulo.strip())
-    if not match:
+    structured = _match_structured_title(titulo.strip())
+    if not structured:
         return False
-    prefix = match.group(1).casefold()
-    if prefix not in _STRUCTURED_PREFIX_BY_KIND[tipo]:
+    prefix, tail = structured
+    if prefix.casefold() not in _STRUCTURED_PREFIX_BY_KIND[tipo]:
         return False
-    tail = match.group(3).strip()
     if not _tokens(tail):
         return False
     return title_matches(tail, trecho_origem) or (bool(page_source) and title_matches(tail, page_source))
@@ -559,15 +640,20 @@ def _title_grounded_in_evidence(
 def _clean_verbose_title(titulo: str, tipo: Kind) -> str:
     """Se o modelo copiou uma frase narrativa inteira como título, extrai 'Prova/Trabalho - <Matéria>'."""
     text = titulo.strip()
-    if len(text) < 42 and not _VERBOSE_TITLE_VERB_RE.search(text):
+    if not any(pattern.search(text) for pattern in _VERBOSE_TITLE_VERB_PATTERNS):
         return text
-    if not _VERBOSE_TITLE_VERB_RE.search(text):
+    subject_tail = None
+    for noun_match in _ASSESSMENT_NOUN_RE.finditer(text):
+        rest = text[noun_match.end():]
+        prep_match = _ASSESSMENT_MODIFIERS_RE.match(rest)
+        if prep_match:
+            subject_tail = rest[prep_match.end():]
+            break
+    if not subject_tail:
         return text
-    match = _SUBJECT_AFTER_ASSESSMENT_RE.search(text)
-    if not match:
-        return text
-    subject = _TRAILING_CLAUSE_RE.sub("", match.group(1)).strip(" -–—:,.")
-    if not subject or len(subject) < 2:
+    cut_positions = [m.start() for pat in _TRAILING_CLAUSE_MARKERS if (m := pat.search(subject_tail)) is not None]
+    subject = (subject_tail[:min(cut_positions)] if cut_positions else subject_tail).strip(" -–—:,.")
+    if len(subject) < 2:
         return text
     label = "Prova" if tipo == "prova" else "Trabalho"
     return f"{label} - {subject}"
@@ -586,16 +672,205 @@ def _sort_and_index_candidates(candidates: list[CandidateData]) -> list[Candidat
     ordered = [item for _, item in indexed]
     counters = {"prova": 0, "trabalho": 0}
     for item in ordered:
-        match = _STRUCTURED_TITLE_RE.match(item.titulo.strip())
+        structured = _match_structured_title(item.titulo.strip())
         ordinal = _ORDINAL_TITLE_RE.fullmatch(normalize(item.titulo))
-        if not (match or ordinal) or _EXPLICIT_FIXED_LABEL_RE.search(item.trecho_origem):
+        if not (structured or ordinal) or _EXPLICIT_FIXED_LABEL_RE.search(item.trecho_origem):
             continue
         prefix = "Prova" if item.tipo == "prova" else "Trabalho"
         counters[item.tipo] += 1
         item.titulo = f"{prefix} {counters[item.tipo]}"
-        if match:
-            item.titulo += f" - {match.group(3).strip()}"
+        if structured:
+            item.titulo += f" - {structured[1]}"
     return ordered
+
+
+def _ground_excerpt_and_title(
+    item: CandidateData,
+    source: str,
+    subject: str | None,
+    abbreviation: str,
+) -> str | None:
+    if item.trecho_origem not in source:
+        restored = _restore_source_excerpt(item.trecho_origem, source)
+        if restored is not None and len(restored) <= 1000:
+            item.trecho_origem = restored
+        elif not _evidence_in_source(item.trecho_origem, source):
+            return "evidence_mismatch"
+    if subject:
+        item.titulo = _title_without_discipline(item.titulo, item.trecho_origem, item.tipo, subject, abbreviation)
+    if not _title_grounded_in_evidence(item.titulo, item.trecho_origem, item.tipo, source):
+        restored_title = _restore_source_excerpt(item.titulo, item.trecho_origem)
+        if restored_title is None or len(restored_title) > _MAX_TITLE_LENGTH:
+            return "title_mismatch"
+        item.titulo = restored_title
+    item.titulo = _clean_verbose_title(item.titulo, item.tipo)
+    return None
+
+
+def _match_literal_exam_row(
+    item: CandidateData,
+    evidence_dates: set[date],
+    ambiguous: set[str],
+    *,
+    has_time_signal: bool,
+    is_literal_row: bool,
+    rows_by_key: dict[tuple[int | None, str, frozenset[date]], CandidateData],
+    rows_with_explicit_time: set[tuple[int | None, str, frozenset[date]]],
+) -> bool:
+    if item.tipo != "prova":
+        return True
+    row_key = _exam_row_key(item, evidence_dates)
+    literal = rows_by_key.get(row_key)
+    if is_literal_row:
+        return row_key not in rows_with_explicit_time
+    if literal is None:
+        return True
+    if not has_time_signal:
+        return False
+    # Uma citação mais longa pode trazer a hora na linha seguinte.
+    item.titulo = literal.titulo
+    item.data_sugerida = literal.data_sugerida
+    if item.data_sugerida is not None:
+        ambiguous.discard("data")
+    rows_with_explicit_time.add(row_key)
+    return True
+
+
+def _assign_candidate_time(
+    item: CandidateData,
+    hours: set[time],
+    unambiguous_start: time | None,
+    class_starts: dict[int, time] | None,
+    ambiguous: set[str],
+    uncertain_time: bool,
+) -> None:
+    if (len(hours) > 1 and unambiguous_start is None) or uncertain_time:
+        ambiguous.add("hora")
+    date_or_time_ambiguous = bool({"data", "hora"}.intersection(ambiguous))
+    if not hours and class_starts is not None and item.tipo == "prova" and item.data_sugerida is not None and not date_or_time_ambiguous:
+        item.hora_sugerida = class_starts.get(item.data_sugerida.weekday())
+        if item.hora_sugerida is None:
+            ambiguous.add("hora")
+        return
+    if item.hora_sugerida is not None:
+        if item.data_sugerida is None or "hora" in ambiguous or item.hora_sugerida != unambiguous_start:
+            item.hora_sugerida = None
+            ambiguous.add("hora")
+        return
+    if item.data_sugerida is not None and not date_or_time_ambiguous:
+        item.hora_sugerida = unambiguous_start
+
+
+def _resolve_candidate_schedule(
+    item: CandidateData,
+    evidence: str,
+    reference_year: int | None,
+    class_starts: dict[int, time] | None,
+    *,
+    is_literal_row: bool,
+    rows_by_key: dict[tuple[int | None, str, frozenset[date]], CandidateData],
+    rows_with_explicit_time: set[tuple[int | None, str, frozenset[date]]],
+    result: ExtractionResult,
+) -> bool:
+    evidence_dates = dates_in_evidence(evidence, default_year=reference_year)
+    ambiguous = set(item.campos_ambiguos)
+    hours, unambiguous_start = resolve_evidence_hours(evidence)
+    uncertain_time = bool(_UNCERTAIN_TIME_RE.search(evidence))
+    if not _match_literal_exam_row(
+        item,
+        evidence_dates,
+        ambiguous,
+        has_time_signal=bool(hours or uncertain_time),
+        is_literal_row=is_literal_row,
+        rows_by_key=rows_by_key,
+        rows_with_explicit_time=rows_with_explicit_time,
+    ):
+        return False
+    # Aceitar ano completo, abreviado (DD/MM/AA) ou ano de referência explícito no plano/oferta.
+    # Sem referência de ano no documento/oferta, não completar usando o relógio.
+    if item.data_sugerida is not None and evidence_dates != {item.data_sugerida}:
+        item.data_sugerida = None
+        result.unsupported_dates += 1
+        ambiguous.add("data")
+    if item.data_sugerida is None:
+        ambiguous.add("data")
+    _assign_candidate_time(item, hours, unambiguous_start, class_starts, ambiguous, uncertain_time)
+    item.campos_ambiguos = sorted(ambiguous)
+    return True
+
+
+def _is_candidate_assessment(item: CandidateData, evidence: str) -> bool:
+    # Defesa conservadora: rótulos de aula/bibliografia/regras administrativas não viram provas.
+    title = normalize(item.titulo)
+    if re.match(r"^(aula|bibliografia|refer[eê]ncias?|leitura|feriado|crit[eé]rios?|sistema|m[eé]todo)\b", title):
+        return False
+    if item.data_sugerida is None and any(pattern.search(item.trecho_origem) for pattern in _ADMIN_POLICY_PATTERNS):
+        return False
+    return _has_assessment_marker(item.tipo, title) or _has_assessment_marker(item.tipo, evidence)
+
+
+def _resolve_validation_context(
+    pages: list[TextPage],
+    output: ProviderExtractionData,
+    *,
+    default_year: int | None,
+    reference_subject: str | None,
+    reference_schedule: str | None,
+) -> tuple[dict[int, str], str | None, str, dict, int, list[CandidateData], dict]:
+    sources = {page.pagina: page.texto for page in pages}
+    fallback_subject = (
+        reference_subject.strip()
+        if reference_subject and any(char.isalpha() for char in reference_subject)
+        else None
+    )
+    subject = _discipline_from_document(list(sources.values()), output.disciplina) or fallback_subject
+    abbreviation = _discipline_abbreviation(reference_subject or subject) if subject else ""
+    class_starts = class_starts_in_plan(sources.values())
+    if class_starts is None and reference_schedule:
+        class_starts = class_starts_from_schedule(reference_schedule)
+    reference_year = default_year or extract_reference_year(pages)
+    literal_rows = _dated_exam_rows(pages, reference_year)
+    rows_by_key = {
+        _exam_row_key(row, dates_in_evidence(normalize(row.trecho_origem), default_year=reference_year)): row
+        for row in literal_rows
+    }
+    return sources, subject, abbreviation, class_starts, reference_year, literal_rows, rows_by_key
+
+
+def _append_validated_candidate(
+    item: CandidateData,
+    *,
+    is_literal_row: bool,
+    sources: dict[int, str],
+    subject: str | None,
+    abbreviation: str,
+    reference_year: int,
+    class_starts: dict | None,
+    rows_by_key: dict,
+    rows_with_explicit_time: set,
+    seen: set,
+    result: ExtractionResult,
+) -> str | None:
+    if item.pagina_origem not in sources:
+        return "page_mismatch"
+    failure = _ground_excerpt_and_title(item, sources[item.pagina_origem], subject, abbreviation)
+    if failure is not None:
+        return failure
+    evidence = normalize(_without_split_accents(unescape(item.trecho_origem)))
+    if not _is_candidate_assessment(item, evidence):
+        return None
+    keep = _resolve_candidate_schedule(
+        item, evidence, reference_year, class_starts,
+        is_literal_row=is_literal_row,
+        rows_by_key=rows_by_key, rows_with_explicit_time=rows_with_explicit_time, result=result,
+    )
+    if not keep:
+        return None
+    identity = (normalize(item.titulo), item.data_sugerida, item.hora_sugerida, item.pagina_origem)
+    if identity not in seen:
+        seen.add(identity)
+        result.candidates.append(item)
+    return None
 
 
 def validate_candidates(
@@ -610,101 +885,33 @@ def validate_candidates(
         output = ProviderExtractionData.model_validate_json(raw)
     except (ValidationError, ValueError):
         raise ProcessingError("falha_ia", reason="schema_invalid") from None
-    sources = {page.pagina: page.texto for page in pages}
-    subject = (
-        _discipline_from_document(list(sources.values()), output.disciplina)
-        or (reference_subject.strip() if reference_subject and any(char.isalpha() for char in reference_subject) else None)
+    sources, subject, abbreviation, class_starts, reference_year, literal_rows, rows_by_key = _resolve_validation_context(
+        pages,
+        output,
+        default_year=default_year,
+        reference_subject=reference_subject,
+        reference_schedule=reference_schedule,
     )
-    abbreviation = _discipline_abbreviation(reference_subject or subject) if subject else ""
-    class_starts = class_starts_in_plan(sources.values())
-    if class_starts is None and reference_schedule:
-        class_starts = class_starts_from_schedule(reference_schedule)
-    reference_year = default_year or extract_reference_year(pages)
-    literal_rows = _dated_exam_rows(pages, reference_year)
-    rows_by_key = {
-        _exam_row_key(row, dates_in_evidence(normalize(row.trecho_origem), default_year=reference_year)): row
-        for row in literal_rows
-    }
     rows_with_explicit_time = set()
     result = ExtractionResult([])
     seen = set()
     first_failure_reason: str | None = None
     for index, item in enumerate([*output.candidatos, *literal_rows]):
-        if item.pagina_origem not in sources:
-            first_failure_reason = first_failure_reason or "page_mismatch"
-            continue
-        source = sources[item.pagina_origem]
-        if item.trecho_origem not in source:
-            restored = _restore_source_excerpt(item.trecho_origem, source)
-            if restored is not None and len(restored) <= 1000:
-                item.trecho_origem = restored
-            elif not _evidence_in_source(item.trecho_origem, source):
-                first_failure_reason = first_failure_reason or "evidence_mismatch"
-                continue
-        evidence = normalize(_without_split_accents(unescape(item.trecho_origem)))
-        if subject:
-            item.titulo = _title_without_discipline(item.titulo, item.trecho_origem, item.tipo, subject, abbreviation)
-        if not _title_grounded_in_evidence(item.titulo, item.trecho_origem, item.tipo, source):
-            restored_title = _restore_source_excerpt(item.titulo, item.trecho_origem)
-            if restored_title is None or len(restored_title) > _MAX_TITLE_LENGTH:
-                first_failure_reason = first_failure_reason or "title_mismatch"
-                continue
-            item.titulo = restored_title
-        item.titulo = _clean_verbose_title(item.titulo, item.tipo)
-        # Defesa conservadora: rótulos de aula/bibliografia/regras administrativas não viram provas.
-        title = normalize(item.titulo)
-        if re.match(r"^(aula|bibliografia|refer[eê]ncias?|leitura|feriado|crit[eé]rios?|sistema|m[eé]todo)\b", title):
-            continue
-        if item.data_sugerida is None and _ADMIN_POLICY_RE.search(item.trecho_origem):
-            continue
-        marker = _ASSESSMENT_MARKER[item.tipo]
-        if not (marker.search(title) or marker.search(evidence)):
-            continue
-        evidence_dates = dates_in_evidence(evidence, default_year=reference_year)
-        ambiguous = set(item.campos_ambiguos)
-        hours, unambiguous_start = resolve_evidence_hours(evidence)
-        uncertain_time = _UNCERTAIN_TIME_RE.search(evidence)
-        if item.tipo == "prova":
-            row_key = _exam_row_key(item, evidence_dates)
-            literal = rows_by_key.get(row_key)
-            if index >= len(output.candidatos):
-                if row_key in rows_with_explicit_time:
-                    continue
-            elif literal is not None:
-                if not hours and not uncertain_time:
-                    continue
-                # Uma citação mais longa pode trazer a hora na linha seguinte.
-                item.titulo = literal.titulo
-                item.data_sugerida = literal.data_sugerida
-                if item.data_sugerida is not None:
-                    ambiguous.discard("data")
-                rows_with_explicit_time.add(row_key)
-        # Aceitar ano completo, abreviado (DD/MM/AA) ou ano de referência explícito no plano/oferta.
-        # Sem referência de ano no documento/oferta, não completar usando o relógio.
-        if item.data_sugerida is not None and evidence_dates != {item.data_sugerida}:
-            item.data_sugerida = None
-            result.unsupported_dates += 1
-            ambiguous.add("data")
-        if item.data_sugerida is None:
-            ambiguous.add("data")
-        if (len(hours) > 1 and unambiguous_start is None) or uncertain_time:
-            ambiguous.add("hora")
-        if (not hours and class_starts is not None and item.tipo == "prova"
-                and item.data_sugerida is not None and not {"data", "hora"}.intersection(ambiguous)):
-            item.hora_sugerida = class_starts.get(item.data_sugerida.weekday())
-            if item.hora_sugerida is None:
-                ambiguous.add("hora")
-        elif item.hora_sugerida is not None:
-            if item.data_sugerida is None or "hora" in ambiguous or item.hora_sugerida != unambiguous_start:
-                item.hora_sugerida = None
-                ambiguous.add("hora")
-        elif item.data_sugerida is not None and not {"data", "hora"}.intersection(ambiguous):
-            item.hora_sugerida = unambiguous_start
-        item.campos_ambiguos = sorted(ambiguous)
-        identity = (normalize(item.titulo), item.data_sugerida, item.hora_sugerida, item.pagina_origem)
-        if identity not in seen:
-            seen.add(identity)
-            result.candidates.append(item)
+        failure = _append_validated_candidate(
+            item,
+            is_literal_row=(index >= len(output.candidatos)),
+            sources=sources,
+            subject=subject,
+            abbreviation=abbreviation,
+            reference_year=reference_year,
+            class_starts=class_starts,
+            rows_by_key=rows_by_key,
+            rows_with_explicit_time=rows_with_explicit_time,
+            seen=seen,
+            result=result,
+        )
+        if failure is not None:
+            first_failure_reason = first_failure_reason or failure
     if output.candidatos and not result.candidates and first_failure_reason is not None:
         raise ProcessingError("falha_ia", reason=first_failure_reason)
     result.candidates = _sort_and_index_candidates(result.candidates)[:_MAX_CANDIDATES]

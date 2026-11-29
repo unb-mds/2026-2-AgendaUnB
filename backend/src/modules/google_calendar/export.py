@@ -103,24 +103,7 @@ def _load_events(
     return by_key
 
 
-def _event_intersects_period(
-    event: PersonalEvent | PublicEvent, start_date: date | None, end_date: date | None
-) -> bool:
-    if start_date is None and end_date is None:
-        return True
-    if getattr(event, "all_day", False) and event.start_date is not None:
-        ev_start = event.start_date
-        ev_end_exclusive = (
-            event.end_date
-            if (event.end_date is not None and event.end_date > event.start_date)
-            else (event.start_date + timedelta(days=1))
-        )
-        if start_date is not None and ev_end_exclusive <= start_date:
-            return False
-        if end_date is not None and ev_start > end_date:
-            return False
-        return True
-
+def _normalize_timed_bounds(event: PersonalEvent | PublicEvent) -> tuple[datetime, datetime]:
     start = event.starts_at
     if start.tzinfo is None:
         start = start.replace(tzinfo=timezone.utc)
@@ -132,15 +115,32 @@ def _event_intersects_period(
         end_sp = end.astimezone(SAO_PAULO) if end > start else (start_sp + DEFAULT_DURATION)
     else:
         end_sp = start_sp + DEFAULT_DURATION
+    return start_sp, end_sp
 
-    if start_date is not None:
-        window_start = datetime.combine(start_date, time.min, tzinfo=SAO_PAULO)
-        if end_sp <= window_start:
-            return False
-    if end_date is not None:
-        window_end = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=SAO_PAULO)
-        if start_sp >= window_end:
-            return False
+
+def _all_day_end(event: PersonalEvent | PublicEvent) -> date:
+    if event.end_date is not None and event.end_date > event.start_date:
+        return event.end_date
+    return event.start_date + timedelta(days=1)
+
+
+def _event_intersects_period(
+    event: PersonalEvent | PublicEvent, start_date: date | None, end_date: date | None
+) -> bool:
+    if start_date is None and end_date is None:
+        return True
+    if getattr(event, "all_day", False) and event.start_date is not None:
+        ev_start = event.start_date
+        ev_end_exclusive = _all_day_end(event)
+        after_start = start_date is None or ev_end_exclusive > start_date
+        before_end = end_date is None or ev_start <= end_date
+        return after_start and before_end
+
+    start_sp, end_sp = _normalize_timed_bounds(event)
+    if start_date is not None and end_sp <= datetime.combine(start_date, time.min, tzinfo=SAO_PAULO):
+        return False
+    if end_date is not None and start_sp >= datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=SAO_PAULO):
+        return False
     return True
 
 
@@ -153,25 +153,10 @@ def _event_payload(
 ) -> dict:
     event_id = sha256(f"{user.id}:{item.kind}:{item.id}".encode()).hexdigest()
     if getattr(event, "all_day", False) and event.start_date is not None:
-        end_civil = (
-            event.end_date
-            if (event.end_date is not None and event.end_date > event.start_date)
-            else (event.start_date + timedelta(days=1))
-        )
         start_block = {"date": event.start_date.isoformat()}
-        end_block = {"date": end_civil.isoformat()}
+        end_block = {"date": _all_day_end(event).isoformat()}
     else:
-        start = event.starts_at
-        if start.tzinfo is None:
-            start = start.replace(tzinfo=timezone.utc)
-        start_sp = start.astimezone(SAO_PAULO)
-        end = getattr(event, "ends_at", None)
-        if end is not None:
-            if end.tzinfo is None:
-                end = end.replace(tzinfo=timezone.utc)
-            end_sp = end.astimezone(SAO_PAULO) if end > start else (start_sp + DEFAULT_DURATION)
-        else:
-            end_sp = start_sp + DEFAULT_DURATION
+        start_sp, end_sp = _normalize_timed_bounds(event)
         start_block = {"dateTime": start_sp.isoformat(), "timeZone": SAO_PAULO.key}
         end_block = {"dateTime": end_sp.isoformat(), "timeZone": SAO_PAULO.key}
 
@@ -464,6 +449,101 @@ def _upsert_mapping(
     return mapping
 
 
+def _resolve_api_response(
+    db: Session,
+    client: httpx.Client,
+    user: CurrentUser,
+    item: ExportItem,
+    destination: str,
+    encrypted_access_token: str | None,
+    path: str,
+    token: str,
+    payload: dict,
+    version: str,
+    idempotency_key: str | None,
+    *,
+    allow_managed_field_updates: bool,
+    already_on_destination: bool,
+) -> Literal["exported", "updated", "already_exported", "failed"]:
+    if already_on_destination and allow_managed_field_updates:
+        event_path = f"{path}/{quote(payload['id'], safe='')}"
+        response = _call_with_backoff(_put, client, event_path, token, {**payload, "status": "confirmed"})
+        if response.is_success:
+            _upsert_mapping(db, user.id, item, destination, payload["id"], version, "updated", idempotency_key)
+            return "updated"
+        return _handle_error_response(
+            db, user, item, destination, encrypted_access_token, payload["id"], version, idempotency_key, response
+        )
+
+    response = _call_with_backoff(_post, client, path, token, payload)
+    if response.is_success:
+        _upsert_mapping(db, user.id, item, destination, payload["id"], version, "exported", idempotency_key)
+        return "exported"
+    if response.status_code == 409 and allow_managed_field_updates:
+        event_path = f"{path}/{quote(payload['id'], safe='')}"
+        put_resp = _call_with_backoff(_put, client, event_path, token, {**payload, "status": "confirmed"})
+        if put_resp.is_success:
+            _upsert_mapping(db, user.id, item, destination, payload["id"], version, "updated", idempotency_key)
+            return "updated"
+        return _handle_error_response(
+            db, user, item, destination, encrypted_access_token, payload["id"], version, idempotency_key, put_resp
+        )
+    if response.status_code == 409:
+        _upsert_mapping(
+            db, user.id, item, destination, payload["id"], version, "already_exported", idempotency_key,
+            preserve_existing_version=already_on_destination,
+        )
+        return "already_exported"
+    return _handle_error_response(
+        db, user, item, destination, encrypted_access_token, payload["id"], version, idempotency_key, response
+    )
+
+
+def _export_single_item(
+    db: Session,
+    client: httpx.Client,
+    user: CurrentUser,
+    item: ExportItem,
+    destination: str,
+    encrypted_access_token: str | None,
+    path: str,
+    token: str,
+    payload: dict,
+    version: str,
+    idempotency_key: str | None,
+    *,
+    allow_managed_field_updates: bool,
+) -> ExportResult:
+    existing = db.get(GoogleCalendarEventExport, (user.id, item.kind, item.id))
+    already_on_destination = (
+        existing is not None
+        and existing.calendar_id == destination
+        and existing.status in ("exported", "updated", "already_exported")
+    )
+    if (
+        idempotency_key
+        and already_on_destination
+        and existing.last_idempotency_key == idempotency_key
+        and (existing.exported_version == version or not allow_managed_field_updates)
+    ):
+        return ExportResult(id=item.id, kind=item.kind, status=existing.status)  # type: ignore[arg-type]
+
+    if not already_on_destination:
+        _upsert_mapping(db, user.id, item, destination, payload["id"], version, "pending", idempotency_key)
+
+    try:
+        status = _resolve_api_response(
+            db, client, user, item, destination, encrypted_access_token, path, token, payload, version,
+            idempotency_key, allow_managed_field_updates=allow_managed_field_updates,
+            already_on_destination=already_on_destination,
+        )
+    except httpx.RequestError:
+        status = "failed"
+        if not already_on_destination:
+            _upsert_mapping(db, user.id, item, destination, payload["id"], version, status, idempotency_key)
+    return ExportResult(id=item.id, kind=item.kind, status=status)
+
+
 def export_events(
     db: Session,
     user: CurrentUser,
@@ -498,152 +578,13 @@ def export_events(
         encrypted_access_token = connection.encrypted_access_token
         db.commit()
 
-        results: list[ExportResult] = []
-        for item, payload, version in zip(items, payloads, versions, strict=True):
-            existing = db.get(GoogleCalendarEventExport, (user.id, item.kind, item.id))
-            already_on_destination = (
-                existing is not None
-                and existing.calendar_id == destination
-                and existing.status in ("exported", "updated", "already_exported")
+        return [
+            _export_single_item(
+                db, client, user, item, destination, encrypted_access_token, path, token,
+                payload, version, idempotency_key, allow_managed_field_updates=allow_managed_field_updates,
             )
-
-            if (
-                idempotency_key
-                and already_on_destination
-                and existing.last_idempotency_key == idempotency_key
-                and (existing.exported_version == version or not allow_managed_field_updates)
-            ):
-                results.append(
-                    ExportResult(id=item.id, kind=item.kind, status=existing.status)  # type: ignore[arg-type]
-                )
-                continue
-
-            if not already_on_destination:
-                _upsert_mapping(
-                    db,
-                    user.id,
-                    item,
-                    destination,
-                    payload["id"],
-                    version,
-                    "pending",
-                    idempotency_key,
-                )
-
-            try:
-                if already_on_destination and allow_managed_field_updates:
-                    event_path = f"{path}/{quote(payload['id'], safe='')}"
-                    response = _call_with_backoff(
-                        _put, client, event_path, token, {**payload, "status": "confirmed"}
-                    )
-                    if response.is_success:
-                        status: Literal["exported", "updated", "already_exported", "failed"] = "updated"
-                        _upsert_mapping(
-                            db,
-                            user.id,
-                            item,
-                            destination,
-                            payload["id"],
-                            version,
-                            status,
-                            idempotency_key,
-                        )
-                    else:
-                        status = _handle_error_response(
-                            db,
-                            user,
-                            item,
-                            destination,
-                            encrypted_access_token,
-                            payload["id"],
-                            version,
-                            idempotency_key,
-                            response,
-                        )
-                else:
-                    response = _call_with_backoff(_post, client, path, token, payload)
-                    if response.is_success:
-                        status = "exported"
-                        _upsert_mapping(
-                            db,
-                            user.id,
-                            item,
-                            destination,
-                            payload["id"],
-                            version,
-                            status,
-                            idempotency_key,
-                        )
-                    elif response.status_code == 409:
-                        if allow_managed_field_updates:
-                            event_path = f"{path}/{quote(payload['id'], safe='')}"
-                            put_resp = _call_with_backoff(
-                                _put, client, event_path, token, {**payload, "status": "confirmed"}
-                            )
-                            if put_resp.is_success:
-                                status = "updated"
-                                _upsert_mapping(
-                                    db,
-                                    user.id,
-                                    item,
-                                    destination,
-                                    payload["id"],
-                                    version,
-                                    status,
-                                    idempotency_key,
-                                )
-                            else:
-                                status = _handle_error_response(
-                                    db,
-                                    user,
-                                    item,
-                                    destination,
-                                    encrypted_access_token,
-                                    payload["id"],
-                                    version,
-                                    idempotency_key,
-                                    put_resp,
-                                )
-                        else:
-                            status = "already_exported"
-                            _upsert_mapping(
-                                db,
-                                user.id,
-                                item,
-                                destination,
-                                payload["id"],
-                                version,
-                                status,
-                                idempotency_key,
-                                preserve_existing_version=already_on_destination,
-                            )
-                    else:
-                        status = _handle_error_response(
-                            db,
-                            user,
-                            item,
-                            destination,
-                            encrypted_access_token,
-                            payload["id"],
-                            version,
-                            idempotency_key,
-                            response,
-                        )
-            except httpx.RequestError:
-                status = "failed"
-                if not already_on_destination:
-                    _upsert_mapping(
-                        db,
-                        user.id,
-                        item,
-                        destination,
-                        payload["id"],
-                        version,
-                        status,
-                        idempotency_key,
-                    )
-            results.append(ExportResult(id=item.id, kind=item.kind, status=status))
-    return results
+            for item, payload, version in zip(items, payloads, versions, strict=True)
+        ]
 
 
 def _handle_error_response(

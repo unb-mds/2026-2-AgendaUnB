@@ -13,13 +13,13 @@ from src.modules.reminders.schemas import ReminderRead, ReminderReadStatus
 router = APIRouter(prefix="/me/reminders", tags=["reminders"])
 
 
-@router.get("", response_model=list[ReminderRead])
+@router.get("")
 def list_reminders(
     response: Response,
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
-    current_user: CurrentUser = Depends(get_current_user),
-    db: Session = Depends(get_db),
 ) -> list[ReminderRead]:
     reminders = db.execute(
         select(Reminder, func.coalesce(PersonalEvent.title, PublicEvent.title))
@@ -51,12 +51,12 @@ def list_reminders(
     ]
 
 
-@router.put("/{reminder_id}/read", response_model=ReminderReadStatus)
+@router.put("/{reminder_id}/read", responses={404: {"description": "Lembrete não encontrado"}})
 def mark_reminder_read(
     reminder_id: UUID,
     response: Response,
-    current_user: CurrentUser = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
 ) -> ReminderReadStatus:
     read_at = db.scalar(
         update(Reminder)

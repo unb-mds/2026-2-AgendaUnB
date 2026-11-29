@@ -5,6 +5,7 @@ import {
   dateKey,
   eventDateKeys,
   formatEventSchedule,
+  formatShortCivilDate,
   movePeriod,
 } from './calendar.js';
 
@@ -58,4 +59,39 @@ test('formatEventSchedule formata corretamente dia inteiro, intervalo e horário
 
   const timed = formatEventSchedule({ data: '2026-11-18', horario: '14:00', horarioFim: '16:30', diaInteiro: false });
   assert.ok(timed.includes('14:00 – 16:30'));
+});
+
+test('eventDateKeys e formatShortCivilDate tratam entradas ausentes, inválidas e limites de intervalo', () => {
+  assert.deepEqual(eventDateKeys(null), []);
+  assert.equal(eventDateKeys({ data: '2026-01-01', dataFim: '2026-04-30' }).length, 60);
+  assert.equal(formatShortCivilDate(null), '');
+  assert.equal(formatShortCivilDate('2026-11'), '2026-11');
+  assert.equal(formatShortCivilDate('2026-99-99'), '2026-99-99');
+});
+
+test('formatEventSchedule cobre eventos vazios, intervalos com horários e datas sem horário', () => {
+  assert.equal(formatEventSchedule(null), '');
+  const multiTimed = formatEventSchedule({
+    data: '2026-11-18',
+    dataFim: '2026-11-20',
+    horario: '09:00',
+    horarioFim: '18:00',
+  });
+  assert.match(multiTimed, /\(09:00\) até .*\(18:00\)/);
+
+  const multiTimedNoHours = formatEventSchedule({
+    data: '2026-11-18',
+    dataFim: '2026-11-20',
+  });
+  assert.match(multiTimedNoHours, /até/);
+  assert.ok(!multiTimedNoHours.includes('('));
+
+  assert.equal(
+    formatEventSchedule({ data: '2026-11-18', horario: '14:00', horarioFim: '14:00' }),
+    `${formatShortCivilDate('2026-11-18')} · 14:00`,
+  );
+  assert.equal(
+    formatEventSchedule({ data: '2026-11-18' }),
+    formatShortCivilDate('2026-11-18'),
+  );
 });

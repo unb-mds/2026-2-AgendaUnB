@@ -83,7 +83,7 @@ export default function App() {
   }, [searchParams, setSearchParams]);
 
   useEffect(() => {
-    eventsApi.prefetchPublic();
+    void eventsApi.prefetchPublic();
   }, []);
 
   useEffect(() => {
@@ -136,7 +136,7 @@ export default function App() {
   // ............................
   return (
     <>
-      <div style={{ position:'fixed', inset:0, zIndex:0 }}>
+      <div style={{ position:'fixed', inset:0, zIndex:0, pointerEvents:'none' }}>
         <video
           className="hero-video"
           ref={videoRef}
@@ -159,14 +159,14 @@ export default function App() {
         {authMode && <AuthDialog mode={authMode} setMode={setAuthMode} />}
 
         {accountDeletedBanner && (
-          <div className="account-deleted-banner" role="status">
+          <output className="account-deleted-banner">
             <p>
               Sua conta foi excluída da Agenda UnB. Eventos já exportados permanecem na agenda “Agenda UnB” da sua conta Google até serem removidos lá.
             </p>
             <button type="button" className="manage-button" onClick={() => setAccountDeletedBanner(false)}>
               Fechar
             </button>
-          </div>
+          </output>
         )}
 
         {/* HERO */}
@@ -220,13 +220,23 @@ export default function App() {
               e.currentTarget.style.borderColor='rgba(0,139,255,0.6)'
               e.currentTarget.style.transform='translateY(-2px)'
             }}
+            onFocus={e => {
+              e.currentTarget.style.background = theme === 'dark' ? 'rgba(0,60,120,0.55)' : 'rgba(0,139,255,0.1)'
+              e.currentTarget.style.borderColor='rgba(0,139,255,0.6)'
+              e.currentTarget.style.transform='translateY(-2px)'
+            }}
             onMouseOut={e => {
               e.currentTarget.style.background = theme === 'dark' ? 'rgba(0,20,50,0.4)' : 'rgba(255,255,255,0.85)'
               e.currentTarget.style.borderColor='rgba(0,139,255,0.35)'
               e.currentTarget.style.transform='translateY(0)'
             }}
+            onBlur={e => {
+              e.currentTarget.style.background = theme === 'dark' ? 'rgba(0,20,50,0.4)' : 'rgba(255,255,255,0.85)'
+              e.currentTarget.style.borderColor='rgba(0,139,255,0.35)'
+              e.currentTarget.style.transform='translateY(0)'
+            }}
           >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
               <circle cx="12" cy="7" r="4" />
             </svg>
@@ -234,7 +244,7 @@ export default function App() {
           </button>
 
           <div className="scroll-hint">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
           </div>
         </section>
         <div style={{
@@ -244,7 +254,7 @@ export default function App() {
             : 'linear-gradient(to bottom, transparent 0%, #f5f6fa 100%)',
           position:'relative', zIndex:2, marginTop:'-140px',
         }}/>
-        <div style={{ background: theme === 'dark' ? '#050508' : '#f5f6fa', position:'relative', zIndex:2 }}>
+        <div style={{ background: theme === 'dark' ? '#050508' : '#f5f6fa', position:'relative', zIndex:2, isolation:'isolate' }}>
 
           {/* Funcionalidades */}
           <section id="eventos" className="section">
@@ -314,8 +324,8 @@ export default function App() {
             <p className="section-sub">O time que está tirando a Agenda UnB do papel.</p>
 
             <div className="team-grid">
-              {teamMembers.map((m, i) => (
-                <div className="team-card" key={i}>
+              {teamMembers.map(m => (
+                <div className="team-card" key={m.name}>
                   <div className="team-pic-ring">
                     <img 
                         src={m.foto} 
@@ -334,7 +344,7 @@ export default function App() {
                       rel="noreferrer"
                       className="team-link-item"
                     >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                         <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/>
                       </svg>
                       @{m.github}
@@ -343,7 +353,7 @@ export default function App() {
                       href={`mailto:${m.email}`}
                       className="team-link-item"
                     >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/>
                         <polyline points="22,6 12,13 2,6"/>
                       </svg>

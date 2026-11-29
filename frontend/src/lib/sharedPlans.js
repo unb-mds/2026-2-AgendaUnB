@@ -111,8 +111,11 @@ export function buildRevisionCandidatesPayload(items) {
       throw new Error(`Corrija os campos de "${item.title || 'avaliação'}" antes de publicar a revisão.`);
     }
     const normalizedType = (item.type || '').toLowerCase();
-    const hasTime = Boolean(item.time && item.time.trim());
-    const cleanTime = hasTime ? (item.time.length === 5 ? `${item.time}:00` : item.time.slice(0, 8)) : null;
+    const hasTime = Boolean(item.time?.trim());
+    let cleanTime = null;
+    if (hasTime) {
+      cleanTime = item.time.length === 5 ? `${item.time}:00` : item.time.slice(0, 8);
+    }
     const startsAt = cleanTime ? `${item.date}T${cleanTime}${BRASILIA_UTC_OFFSET}` : null;
     return {
       candidateId: item.id,

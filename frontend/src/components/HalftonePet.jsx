@@ -263,16 +263,16 @@ function buildPaw(shoulder, wrist, toes) {
 const FRONT_PAW = [
   [[21, 28], [26, 25]], [[24, 30], [28, 26]], [[21, 25], [27, 20]],
   [[20, 26], [26, 22]], [[21, 30], [25, 26]], [[22, 29], [25, 25]],
-].map(([wrist, toes]) => buildPaw([20, 34], wrist, toes));
+].map(([wrist, toes]) => ({ id: `${wrist.join(',')}-${toes.join(',')}`, rects: buildPaw([20, 34], wrist, toes) }));
 const BACK_PAW = [
   [[41, 26], [36, 24]], [[41, 27], [37, 25]], [[41, 28], [38, 26]],
   [[42, 24], [36, 22]], [[41, 27], [37, 24]], [[39, 23], [33, 20]],
-].map(([wrist, toes]) => buildPaw([38, 33], wrist, toes));
+].map(([wrist, toes]) => ({ id: `${wrist.join(',')}-${toes.join(',')}`, rects: buildPaw([38, 33], wrist, toes) }));
 
 function PawFrames({ poses, className }) {
-  return <svg width={WIDTH} height={HEIGHT} overflow="hidden">
-    <g className={className}>{poses.map((rects, index) => (
-      <g key={index} transform={`translate(${index * WIDTH} 0)`}>{renderRects(rects)}</g>
+  return <svg width={WIDTH} height={HEIGHT} overflow="hidden" aria-hidden="true">
+    <g className={className}>{poses.map((pose, index) => (
+      <g key={pose.id} transform={`translate(${index * WIDTH} 0)`}>{renderRects(pose.rects)}</g>
     ))}</g>
   </svg>;
 }
@@ -349,7 +349,10 @@ export default function HalftonePet({ mode = 'idle' }) {
       const rect = stageRef.current?.getBoundingClientRect();
       if (!rect) return;
       const dx = event.clientX - (rect.left + rect.width / 2);
-      setLookStep(dx < -45 ? -1 : dx > 45 ? 1 : 0);
+      let nextStep = 0;
+      if (dx < -45) nextStep = -1;
+      else if (dx > 45) nextStep = 1;
+      setLookStep(nextStep);
     };
     window.addEventListener('pointermove', handleMove, { passive: true });
     return () => window.removeEventListener('pointermove', handleMove);

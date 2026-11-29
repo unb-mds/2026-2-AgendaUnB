@@ -30,8 +30,8 @@ export default function ReminderList() {
         if (active && version === sequence.current) setLoading(false);
       }
     };
-    load();
-    const refresh = () => { if (!document.hidden) load(); };
+    void load();
+    const refresh = () => { if (!document.hidden) void load(); };
     const timer = setInterval(refresh, 30000);
     window.addEventListener('focus', refresh);
     return () => {
@@ -67,7 +67,7 @@ export default function ReminderList() {
 
   return <>
     <Feedback error={error} onRetry={() => setRevision(value => value + 1)} />
-    {loading && <p className="notification-empty" role="status">Carregando lembretes…</p>}
+    {loading && <output className="notification-empty">Carregando lembretes…</output>}
     {!loading && !items.length && !error && <p className="notification-empty">Nenhum lembrete nesta página.</p>}
     {!loading && !!items.length && <ul className="notification-list" aria-label="Lembretes da agenda">
       {items.slice(0, PAGE_SIZE).map(item => <li key={item.id} tabIndex={-1} className={item.read_at ? '' : 'unread'}>

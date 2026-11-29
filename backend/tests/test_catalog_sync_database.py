@@ -45,11 +45,17 @@ def assume(conn, uid=None):
     conn.execute(text('set local role authenticated'))
 
 
+def _execute_in_savepoint(conn, sql, params):
+    stmt = text(sql)
+    with conn.begin_nested():
+        conn.execute(stmt, params)
+
+
 def denied(conn, sql, params=None):
+    bound = params or {}
     with conn.begin_nested():
         with pytest.raises(DBAPIError):
-            with conn.begin_nested():
-                conn.execute(text(sql), params or {})
+            _execute_in_savepoint(conn, sql, bound)
 
 
 def scalar(conn, sql, params=None):
@@ -93,12 +99,14 @@ def test_catalog_identity_is_stable_across_syncs(database):
     assert adopted['id'] == created['id']
     assert sync(conn, oferta_origem_id='cls-991', professor='Prof. Substituto', horarios='35T45')['acao'] == 'inalterada'
     # colisão entre o ID da origem e a chave natural exige revisão
-    with pytest.raises(DBAPIError):
+    def _sync_in_savepoint(**kwargs):
         with conn.begin_nested():
-            sync(conn, oferta_origem_id='cls-991', turma='02')
+            sync(conn, **kwargs)
+
     with pytest.raises(DBAPIError):
-        with conn.begin_nested():
-            sync(conn, turma=None)
+        _sync_in_savepoint(oferta_origem_id='cls-991', turma='02')
+    with pytest.raises(DBAPIError):
+        _sync_in_savepoint(turma=None)
 
 
 def test_catalog_state_reports_stale_cache(database):
@@ -110,13 +118,16 @@ def test_catalog_state_reports_stale_cache(database):
     conn.execute(text("""insert into public.sincronizacoes_catalogo(status, iniciada_em, concluida_em, ofertas_lidas, criadas)
         values ('concluida', now() - interval '2 hours', now() - interval '2 hours', 1, 1)"""))
     fresh = scalar(conn, state)
-    assert fresh['desatualizado'] is False and fresh['tem_cache'] is True and fresh['atualizado_em']
+    assert fresh['desatualizado'] is False
+    assert fresh['tem_cache'] is True
+    assert fresh['atualizado_em']
 
     # a origem caiu: o cache e a data da última sincronização válida permanecem
     conn.execute(text("""insert into public.sincronizacoes_catalogo(status, iniciada_em, concluida_em, erro_codigo)
         values ('falha', now() - interval '1 hour', now() - interval '1 hour', 'http_503')"""))
     stale = scalar(conn, state)
-    assert stale['desatualizado'] is True and stale['atualizado_em'] == fresh['atualizado_em']
+    assert stale['desatualizado'] is True
+    assert stale['atualizado_em'] == fresh['atualizado_em']
     assert scalar(conn, 'select count(*) from public.ofertas_turma') >= 1
 
     for uid in (None, users['ana']):

@@ -49,7 +49,7 @@ ifeq ($(wildcard $(VENV_DIR)/bin/python),$(VENV_DIR)/bin/python)
     PIP         := $(VENV_BIN)/pip
 endif
 
-.PHONY: all help setup dev run stop down db-start db-stop db-reset db-status db-migrate db-check backend frontend docs test test-backend clean check-env check-backend check-frontend events-collect events-collect-daemon syllabus-check syllabus-worker syllabus-worker-once
+.PHONY: all help setup dev run stop down db-start db-stop db-reset db-status db-migrate db-check backend frontend docs test test-backend clean check-env check-backend check-frontend events-collect events-collect-daemon syllabus-check syllabus-worker syllabus-worker-once sonar-start sonar-stop sonar-scan
 
 # Alvo padrao: exibe ajuda com os comandos disponiveis
 all: help
@@ -90,6 +90,9 @@ help:
 	@echo ""
 	@echo " Qualidade e Testes:"
 	@echo "  make test         - Executa a suite de testes automatizados"
+	@echo "  make sonar-start  - Sobe o SonarQube local em http://127.0.0.1:9000"
+	@echo "  make sonar-stop   - Para o container local do SonarQube"
+	@echo "  make sonar-scan   - Gera cobertura do backend e executa scan SonarQube (requer SONAR_TOKEN)"
 	@echo "  make clean        - Limpa caches (__pycache__, pytest, dist)"
 	@echo "======================================================================"
 	@echo ""
@@ -229,6 +232,42 @@ test-backend: check-backend
 	@cd "$(ROOT_DIR)/backend" && $(PYTHON) -m pytest tests/ 2>/dev/null || \
 		(cd "$(ROOT_DIR)/backend" && $(PYTHON) -m pytest tests/) || \
 		(echo "[DICA] Certifique-se de instalar as dependencias de teste com: $(PIP) install -r $(ROOT_DIR)/backend/requirements-dev.txt" && exit 1)
+
+sonar-start:
+	@echo "[SONAR] Verificando container agendaunb-sonarqube..."
+	@if docker ps -a --format '{{.Names}}' | grep -qx 'agendaunb-sonarqube'; then \
+		docker start agendaunb-sonarqube; \
+	else \
+		docker run -d --name agendaunb-sonarqube -p 9000:9000 \
+			-v sonarqube_data:/opt/sonarqube/data \
+			-v sonarqube_extensions:/opt/sonarqube/extensions \
+			-v sonarqube_logs:/opt/sonarqube/logs \
+			sonarqube:community; \
+	fi
+	@echo "[SONAR] Disponivel em http://127.0.0.1:9000 (aguarde a inicializacao concluir)."
+
+sonar-stop:
+	@echo "[SONAR] Parando container agendaunb-sonarqube..."
+	@docker stop agendaunb-sonarqube
+
+sonar-scan: check-backend
+	@if [ -z "$(SONAR_TOKEN)" ]; then \
+		echo "[ERRO] Defina SONAR_TOKEN para executar o scan (ex.: make sonar-scan SONAR_TOKEN=squ_...)."; \
+		exit 1; \
+	fi
+	@echo "[SONAR] Gerando relatorio de cobertura do backend e frontend..."
+	@cd "$(ROOT_DIR)/backend" && DATABASE_URL="sqlite+pysqlite:///:memory:" APP_ENV="local" "$(PYTHON)" -m pytest tests --cov=src --cov-report=xml:coverage.xml -q -ra
+	@"$(PYTHON)" -c "from pathlib import Path; import re; p = Path('$(ROOT_DIR)/backend/coverage.xml'); p.write_text(re.sub(r'<source>.*?backend[\\\\/]src</source>', '<source>backend/src</source>', p.read_text(encoding='utf-8')), encoding='utf-8')"
+	@mkdir -p "$(ROOT_DIR)/frontend/coverage"
+	@cd "$(ROOT_DIR)/frontend" && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info src/lib/*.test.js
+	@"$(PYTHON)" -c "from pathlib import Path; p = Path('$(ROOT_DIR)/frontend/coverage/lcov.info'); lines = [('SF:frontend/' + l[3:].split('frontend/', 1)[-1] if l.startswith('SF:') else l) for l in p.read_text(encoding='utf-8').replace(chr(92), '/').splitlines()]; p.write_text('\n'.join(lines) + '\n', encoding='utf-8')"
+	@echo "[SONAR] Executando sonar-scanner-cli..."
+	@MSYS_NO_PATHCONV=1 docker run --rm --add-host=host.docker.internal:host-gateway \
+		-e SONAR_HOST_URL="http://host.docker.internal:9000" \
+		-e SONAR_TOKEN="$(SONAR_TOKEN)" \
+		-v "$(ROOT_DIR):/usr/src" \
+		-v sonarqube_scanner_cache:/opt/sonar-scanner/.sonar \
+		sonarsource/sonar-scanner-cli
 
 clean:
 	@echo "[CLEAN] Limpando caches e arquivos temporarios..."

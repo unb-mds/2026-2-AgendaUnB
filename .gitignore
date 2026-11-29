@@ -34,7 +34,12 @@ __pycache__/
 # Testes e Cobertura (Backend)
 .pytest_cache/
 .coverage
+coverage.xml
+backend/coverage.xml
 htmlcov/
+
+# SonarQube
+.scannerwork/
 
 # Caches de ferramentas (Backend)
 .mypy_cache/
@@ -51,6 +56,7 @@ env/
 backend/venv/
 backend/bin/
 
-# Frontend browser tests
+# Frontend browser tests & coverage
 frontend/test-results/
+frontend/coverage/
 frontend/playwright-report/

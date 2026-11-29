@@ -70,7 +70,7 @@ export async function signInWithGoogle() {
 }
 
 export function validateNewPassword(password, confirmation) {
-  if (password.length < MIN_PASSWORD_LENGTH || !/[a-z]/i.test(password) || !/[0-9]/.test(password)) {
+  if (password.length < MIN_PASSWORD_LENGTH || !/[a-z]/i.test(password) || !/\d/.test(password)) {
     return NEW_PASSWORD_HINT;
   }
   if (password !== confirmation) return 'As senhas não coincidem.';

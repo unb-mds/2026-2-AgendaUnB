@@ -23,7 +23,7 @@ def _no_store(response: Response) -> None:
     response.headers["Pragma"] = "no-cache"
 
 
-@router.get("/legal-documents", response_model=LegalDocumentsResponse)
+@router.get("/legal-documents")
 def get_legal_documents(
     response: Response,
     user: CurrentUser = Depends(get_current_user),
@@ -47,7 +47,7 @@ def accept_legal_document(
     )
 
 
-@router.get("/consents", response_model=ConsentsResponse)
+@router.get("/consents")
 def get_consents(
     response: Response,
     user: CurrentUser = Depends(get_current_user),
@@ -70,7 +70,7 @@ def revoke_consent(
     )
 
 
-@router.get("/data-export", response_model=DataExportResponse)
+@router.get("/data-export")
 def export_my_data(
     response: Response,
     user: CurrentUser = Depends(get_current_user),

@@ -18,10 +18,10 @@ const brasiliaDateTimeParts = new Intl.DateTimeFormat('en-CA', {
 export function escapeIcsText(value) {
   if (value === null || value === undefined) return '';
   return String(value)
-    .replace(/\\/g, '\\\\')
-    .replace(/\r\n|\r|\n/g, '\\n')
-    .replace(/;/g, '\\;')
-    .replace(/,/g, '\\,');
+    .replaceAll('\\', String.raw`\\`)
+    .replace(/\r\n|\r|\n/g, String.raw`\n`)
+    .replaceAll(';', String.raw`\;`)
+    .replaceAll(',', String.raw`\,`);
 }
 
 export function foldIcsLine(line) {
@@ -55,7 +55,7 @@ export function foldIcsLine(line) {
 export function formatUtcTimestamp(value = new Date()) {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) {
-    throw new Error('Data inválida para DTSTAMP.');
+    throw new TypeError('Data inválida para DTSTAMP.');
   }
   const pad = (n) => String(n).padStart(2, '0');
   return (
@@ -71,7 +71,7 @@ export function formatUtcTimestamp(value = new Date()) {
 export function formatBrasiliaDateTime(value) {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) {
-    throw new Error('Instante inválido para conversão em America/Sao_Paulo.');
+    throw new TypeError('Instante inválido para conversão em America/Sao_Paulo.');
   }
   const map = {};
   for (const part of brasiliaDateTimeParts.formatToParts(date)) {
@@ -111,25 +111,28 @@ function resolveLocation(event) {
   return local || campus || '';
 }
 
+function resolveAllDayTiming(event) {
+  const startCivil = cleanCivilDate(event?.startDate || event?.start_date || event?.data);
+  if (!startCivil) {
+    throw new Error('Evento de dia inteiro sem data inicial.');
+  }
+  let exclusiveEnd = cleanCivilDate(event?.endDate || event?.end_date);
+  if (!exclusiveEnd || exclusiveEnd <= startCivil) {
+    const inclusiveEnd = cleanCivilDate(event?.dataFim);
+    exclusiveEnd = inclusiveEnd && inclusiveEnd >= startCivil
+      ? addCivilDays(inclusiveEnd, 1)
+      : addCivilDays(startCivil, 1);
+  }
+  return {
+    allDay: true,
+    dtStartLine: `DTSTART;VALUE=DATE:${startCivil.replaceAll('-', '')}`,
+    dtEndLine: `DTEND;VALUE=DATE:${exclusiveEnd.replaceAll('-', '')}`,
+  };
+}
+
 function resolveEventTiming(event) {
-  const isAllDay = Boolean(event?.diaInteiro || event?.all_day);
-  if (isAllDay) {
-    const startCivil = cleanCivilDate(event?.startDate || event?.start_date || event?.data);
-    if (!startCivil) {
-      throw new Error('Evento de dia inteiro sem data inicial.');
-    }
-    let exclusiveEnd = cleanCivilDate(event?.endDate || event?.end_date);
-    if (!exclusiveEnd || exclusiveEnd <= startCivil) {
-      const inclusiveEnd = cleanCivilDate(event?.dataFim);
-      exclusiveEnd = inclusiveEnd && inclusiveEnd >= startCivil
-        ? addCivilDays(inclusiveEnd, 1)
-        : addCivilDays(startCivil, 1);
-    }
-    return {
-      allDay: true,
-      dtStartLine: `DTSTART;VALUE=DATE:${startCivil.replace(/-/g, '')}`,
-      dtEndLine: `DTEND;VALUE=DATE:${exclusiveEnd.replace(/-/g, '')}`,
-    };
+  if (event?.diaInteiro || event?.all_day) {
+    return resolveAllDayTiming(event);
   }
 
   let startInstant = event?.startsAt || event?.starts_at;
@@ -138,7 +141,7 @@ function resolveEventTiming(event) {
   }
   const startDate = new Date(startInstant);
   if (Number.isNaN(startDate.getTime())) {
-    throw new Error('Evento sem horário de início válido.');
+    throw new TypeError('Evento sem horário de início válido.');
   }
 
   let endInstant = event?.endsAt || event?.ends_at;
@@ -196,12 +199,14 @@ export function buildIcsCalendar(events, { includeDescription = true, now = new 
       : '';
     const category = (event?.area ?? event?.category ?? '').trim();
 
-    lines.push('BEGIN:VEVENT');
-    lines.push(`UID:${uid}`);
-    lines.push(`DTSTAMP:${dtStamp}`);
-    lines.push(dtStartLine);
-    lines.push(dtEndLine);
-    lines.push(`SUMMARY:${escapeIcsText(title)}`);
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${uid}`,
+      `DTSTAMP:${dtStamp}`,
+      dtStartLine,
+      dtEndLine,
+      `SUMMARY:${escapeIcsText(title)}`,
+    );
     if (description) {
       lines.push(`DESCRIPTION:${escapeIcsText(description)}`);
     }

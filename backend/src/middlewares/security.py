@@ -61,7 +61,7 @@ def client_address(scope, trusted_proxy_hops: int, *, render_edge: bool = False)
         raw = dict(scope.get("headers", [])).get(b"cf-connecting-ip", b"")
         try:
             return str(ip_address(raw.decode("ascii")))
-        except (UnicodeError, ValueError):
+        except ValueError:
             pass
     elif trusted_proxy_hops > 0:
         for name, value in scope.get("headers", []):
@@ -91,29 +91,33 @@ class SecurityHeadersMiddleware:
 
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
-                headers = [(k, v) for k, v in message.get("headers", [])]
-                present = {k.lower() for k, _ in headers}
-
-                def add(name: bytes, value: bytes):
-                    if name not in present:
-                        headers.append((name, value))
-
-                add(b"x-content-type-options", b"nosniff")
-                add(b"x-frame-options", b"DENY")
-                add(b"referrer-policy", b"no-referrer")
-                add(b"permissions-policy", b"geolocation=(), microphone=(), camera=(), payment=()")
-                # A API só devolve JSON. A documentação interativa carrega scripts de CDN
-                # e por isso fica fora desta política (e desligada em produção).
-                if not path.startswith(DOCS_PATHS):
-                    add(b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
-                if is_https:
-                    add(b"strict-transport-security", b"max-age=31536000; includeSubDomains")
-                if is_private:
-                    add(b"cache-control", b"no-store")
-                message = {**message, "headers": headers}
+                message = self._with_security_headers(message, path, is_https, is_private)
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+    @staticmethod
+    def _with_security_headers(message, path: str, is_https: bool, is_private: bool):
+        headers = [(k, v) for k, v in message.get("headers", [])]
+        present = {k.lower() for k, _ in headers}
+
+        def add(name: bytes, value: bytes):
+            if name not in present:
+                headers.append((name, value))
+
+        add(b"x-content-type-options", b"nosniff")
+        add(b"x-frame-options", b"DENY")
+        add(b"referrer-policy", b"no-referrer")
+        add(b"permissions-policy", b"geolocation=(), microphone=(), camera=(), payment=()")
+        # A API só devolve JSON. A documentação interativa carrega scripts de CDN
+        # e por isso fica fora desta política (e desligada em produção).
+        if not path.startswith(DOCS_PATHS):
+            add(b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        if is_https:
+            add(b"strict-transport-security", b"max-age=31536000; includeSubDomains")
+        if is_private:
+            add(b"cache-control", b"no-store")
+        return {**message, "headers": headers}
 
 
 class BodyLimitMiddleware:

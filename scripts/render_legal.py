@@ -5,7 +5,6 @@ Default output is a local draft preview; --publish refuses unresolved drafts.
 import argparse
 import html
 from pathlib import Path
-import re
 
 import markdown
 
@@ -26,6 +25,18 @@ th,td{border:1px solid #445064;padding:12px;text-align:left;vertical-align:top}
 '''
 
 
+def _strip_frontmatter(text: str) -> str:
+    if not text.startswith('---'):
+        return text
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].strip() != '---':
+        return text
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == '---':
+            return ''.join(lines[idx + 1:])
+    return text
+
+
 def render(publish=False):
     documents = []
     for source, (filename, title) in DOCUMENTS.items():
@@ -33,7 +44,7 @@ def render(publish=False):
         unresolved = '[DEFINIR]' in text or 'proposta para revisão' in text.lower()
         if publish and unresolved:
             raise ValueError(f'{source}: revisão e decisões pendentes impedem a publicação.')
-        text = re.sub(r'^---\s*\n.*?\n---\s*\n', '', text, count=1, flags=re.S)
+        text = _strip_frontmatter(text)
         for original, (target, _) in DOCUMENTS.items():
             text = text.replace(f'](/produto/{Path(original).stem})', f'](/{target})')
         content = markdown.markdown(text, extensions=['tables'])

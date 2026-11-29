@@ -24,6 +24,169 @@ function formatSuggestionWhen(event) {
   return formatDate(event.data_evento);
 }
 
+function formatDecisionMessage(source, nextStatus) {
+  if (source === 'collection') {
+    return nextStatus === 'aprovado'
+      ? 'Item da coleta aprovado e publicado no catálogo público.'
+      : 'Item da coleta recusado e mantido fora do catálogo público.';
+  }
+  return nextStatus === 'aprovado'
+    ? 'Sugestão aprovada e publicada. O estudante foi notificado.'
+    : 'Sugestão recusada. A justificativa foi enviada ao estudante.';
+}
+
+function resolveEmptyHeading(query, status) {
+  if (query) return 'Nenhum item encontrado';
+  return status === 'pendente' ? 'Tudo em dia por aqui' : 'Nenhum item nesta lista';
+}
+
+function resolveEmptyDescription(query, isCollection, status) {
+  if (query) return 'Tente outro termo ou limpe a busca.';
+  if (isCollection) return 'Itens ambíguos, incompletos ou possíveis duplicatas da coleta aparecerão aqui.';
+  return status === 'pendente'
+    ? 'Novas sugestões dos estudantes aparecerão aqui para análise.'
+    : 'As decisões de moderação ficarão disponíveis aqui.';
+}
+
+function resolvePendingActionNote(missingDate, pastDate) {
+  if (missingDate) return 'Item sem data na fonte: só pode ser aprovado após definição de data.';
+  if (pastDate) return 'A data deste evento já passou. Confira antes de aprovar.';
+  return 'A aprovação publica este evento no catálogo público.';
+}
+
+function resolveConfirmDecisionLabel(busy, decisionStatus) {
+  if (busy) return 'Enviando…';
+  return decisionStatus === 'rejeitado' ? 'Confirmar recusa' : 'Aprovar e publicar';
+}
+
+function SuggestionCard({ event, isCollection, status, onOpenDecision }) {
+  const missingDate = !event.data_evento && !event.data_inicio_civil;
+  const pastDate = event.data_evento && new Date(event.data_evento) < new Date();
+  const originUrl = safeEventUrl(event.fonte_url);
+  const externalUrl = safeEventUrl(event.link_externo);
+
+  return (
+    <article className="suggestion-row">
+      <div className="suggestion-body">
+        <div className="suggestion-title">
+          <h2>{event.titulo}</h2>
+          <span className="management-tag">{event.categoria || 'Sem categoria'}</span>
+          {isCollection && event.motivo_revisao && (
+            <span className="management-tag">
+              {REVIEW_REASONS[event.motivo_revisao] || event.motivo_revisao}
+            </span>
+          )}
+        </div>
+        <p className="management-muted">
+          {isCollection ? (
+            <>Coletado de <strong>Agenda UnB Notícias</strong> · {formatDate(event.coletado_em)}</>
+          ) : (
+            <>Enviada por <strong>{event.autor_nome}</strong> · {formatDate(event.criado_em)}</>
+          )}
+        </p>
+        <dl className="suggestion-details">
+          <div>
+            <dt><Icon>event</Icon>Quando</dt>
+            <dd>{formatSuggestionWhen(event)}</dd>
+          </div>
+          <div>
+            <dt><Icon>location_on</Icon>Onde</dt>
+            <dd>{[event.campus, event.localizacao].filter(Boolean).join(' · ') || 'Local não informado'}</dd>
+          </div>
+        </dl>
+        <p className="suggestion-description">{event.descricao || 'Nenhuma descrição informada.'}</p>
+        <div className="management-actions" style={{ gap: '16px' }}>
+          {originUrl && (
+            <a className="management-link" href={originUrl} target="_blank" rel="noopener noreferrer">
+              Ver fonte oficial (UnB Notícias)<Icon>open_in_new</Icon><span className="sr-only"> (nova aba)</span>
+            </a>
+          )}
+          {externalUrl && externalUrl !== originUrl && (
+            <a className="management-link" href={externalUrl} target="_blank" rel="noopener noreferrer">
+              Abrir link do evento<Icon>open_in_new</Icon><span className="sr-only"> (nova aba)</span>
+            </a>
+          )}
+        </div>
+        {event.justificativa_recusa && (
+          <div className="suggestion-reason">
+            <strong>Justificativa registrada</strong>
+            <p>{event.justificativa_recusa}</p>
+          </div>
+        )}
+      </div>
+      {status === 'pendente' && (
+        <footer className="suggestion-actions">
+          <span className="management-muted">
+            {resolvePendingActionNote(missingDate, pastDate)}
+          </span>
+          <div className="management-actions">
+            <button type="button" className="manage-button" onClick={() => onOpenDecision(event, 'rejeitado')}>
+              <Icon>close</Icon>Recusar
+            </button>
+            <button
+              type="button"
+              className="manage-button primary"
+              disabled={missingDate}
+              title={missingDate ? 'Eventos sem data não podem ser publicados diretamente.' : undefined}
+              onClick={() => onOpenDecision(event, 'aprovado')}
+            >
+              <Icon>check</Icon>Aprovar
+            </button>
+          </div>
+        </footer>
+      )}
+    </article>
+  );
+}
+
+function SuggestionDecisionModal({ decision, isCollection, reason, setReason, decisionError, busy, onClose, onSubmit }) {
+  return (
+    <Modal
+      title={decision.status === 'rejeitado' ? 'Recusar item' : 'Aprovar evento'}
+      busy={busy}
+      onClose={onClose}
+    >
+      <form onSubmit={onSubmit}>
+        <p className="dialog-event-title">{decision.event.titulo}</p>
+        {decision.status === 'rejeitado' ? (
+          <label className="management-field">
+            Justificativa <span className="management-muted">(obrigatória)</span>
+            <textarea
+              required
+              maxLength={2000}
+              rows={5}
+              value={reason}
+              onChange={e => setReason(e.target.value)}
+              aria-describedby="reason-help"
+              placeholder={isCollection
+                ? 'Registre o motivo da recusa deste item da coleta.'
+                : 'Explique o que precisa ser ajustado para orientar o estudante.'}
+            />
+            <small id="reason-help">
+              {isCollection ? 'Ficará registrado no histórico de moderação.' : 'O estudante receberá este texto nas notificações.'} {reason.length}/2000
+            </small>
+          </label>
+        ) : (
+          <p>
+            {isCollection
+              ? 'O evento coletado será publicado imediatamente no catálogo público.'
+              : 'O evento será publicado na agenda e o estudante receberá uma notificação de aprovação.'}
+          </p>
+        )}
+        <Feedback error={decisionError} />
+        <footer className="dialog-actions">
+          <button type="button" className="manage-button" disabled={busy} onClick={onClose}>
+            Cancelar
+          </button>
+          <button type="submit" className="manage-button primary" disabled={busy}>
+            {resolveConfirmDecisionLabel(busy, decision.status)}
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
 export default function SuggestionsPage() {
   const [source, setSource] = useState('suggestions');
   const [status, setStatus] = useState('pendente');
@@ -117,15 +280,7 @@ export default function SuggestionsPage() {
     setDecisionError('');
     try {
       await moderationApi.decide(decision.event.id, decision.status, reason.trim());
-      if (source === 'collection') {
-        setSuccess(decision.status === 'aprovado'
-          ? 'Item da coleta aprovado e publicado no catálogo público.'
-          : 'Item da coleta recusado e mantido fora do catálogo público.');
-      } else {
-        setSuccess(decision.status === 'aprovado'
-          ? 'Sugestão aprovada e publicada. O estudante foi notificado.'
-          : 'Sugestão recusada. A justificativa foi enviada ao estudante.');
-      }
+      setSuccess(formatDecisionMessage(source, decision.status));
       setDecision(null);
       setRevision(v => v + 1);
     } catch (err) {
@@ -137,12 +292,15 @@ export default function SuggestionsPage() {
   };
 
   const isCollection = source === 'collection';
-  const filteredItems = isCollection && query.trim()
+  const searchLower = query.trim().toLowerCase();
+  const filteredItems = isCollection && searchLower
     ? result.items.filter(item =>
       `${item.titulo || ''} ${item.motivo_revisao || ''} ${item.campus || ''}`
         .toLowerCase()
-        .includes(query.trim().toLowerCase()))
+        .includes(searchLower))
     : result.items;
+  const showEmpty = !loading && !error && !filteredItems.length;
+  const showList = !loading && !error && filteredItems.length > 0;
 
   return (
     <ManagementShell
@@ -150,7 +308,7 @@ export default function SuggestionsPage() {
       description="Analise sugestões enviadas por estudantes e itens coletados da Agenda UnB Notícias que aguardam revisão."
     >
       <div className="management-toolbar" style={{ marginBottom: '12px' }}>
-        <div className="management-tabs" role="group" aria-label="Origem da fila de moderação">
+        <fieldset className="management-tabs" aria-label="Origem da fila de moderação">
           {Object.entries(SOURCES).map(([key, label]) => (
             <button
               key={key}
@@ -165,11 +323,11 @@ export default function SuggestionsPage() {
               </span>
             </button>
           ))}
-        </div>
+        </fieldset>
       </div>
 
       <div className="management-toolbar">
-        <div className="management-tabs" role="group" aria-label="Status dos itens">
+        <fieldset className="management-tabs" aria-label="Status dos itens">
           {Object.entries(STATUS).map(([key, label]) => (
             <button
               key={key}
@@ -186,7 +344,7 @@ export default function SuggestionsPage() {
               )}
             </button>
           ))}
-        </div>
+        </fieldset>
         <button type="button" className="manage-button" onClick={() => setRevision(v => v + 1)} disabled={loading}>
           <Icon>refresh</Icon>Atualizar
         </button>
@@ -215,156 +373,41 @@ export default function SuggestionsPage() {
 
       <Feedback error={error} success={success} onRetry={() => setRevision(v => v + 1)} />
 
-      {loading ? (
-        <div className="management-state" role="status">Carregando itens para moderação…</div>
-      ) : !error && !filteredItems.length ? (
+      {loading && <output className="management-state">Carregando itens para moderação…</output>}
+      {showEmpty && (
         <div className="management-state">
           <Icon>{query ? 'search_off' : 'task_alt'}</Icon>
-          <h2>{query ? 'Nenhum item encontrado' : status === 'pendente' ? 'Tudo em dia por aqui' : 'Nenhum item nesta lista'}</h2>
-          <p>
-            {query
-              ? 'Tente outro termo ou limpe a busca.'
-              : isCollection
-                ? 'Itens ambíguos, incompletos ou possíveis duplicatas da coleta aparecerão aqui.'
-                : status === 'pendente'
-                  ? 'Novas sugestões dos estudantes aparecerão aqui para análise.'
-                  : 'As decisões de moderação ficarão disponíveis aqui.'}
-          </p>
+          <h2>{resolveEmptyHeading(query, status)}</h2>
+          <p>{resolveEmptyDescription(query, isCollection, status)}</p>
         </div>
-      ) : !error && (
+      )}
+      {showList && (
         <section className="suggestion-list" aria-label={`${SOURCES[source]} - ${STATUS[status]}`}>
-          {filteredItems.map(event => {
-            const missingDate = !event.data_evento && !event.data_inicio_civil;
-            const pastDate = event.data_evento && new Date(event.data_evento) < new Date();
-            const originUrl = safeEventUrl(event.fonte_url);
-            const externalUrl = safeEventUrl(event.link_externo);
-            return (
-              <article className="suggestion-row" key={event.id}>
-                <div className="suggestion-body">
-                  <div className="suggestion-title">
-                    <h2>{event.titulo}</h2>
-                    <span className="management-tag">{event.categoria || 'Sem categoria'}</span>
-                    {isCollection && event.motivo_revisao && (
-                      <span className="management-tag">
-                        {REVIEW_REASONS[event.motivo_revisao] || event.motivo_revisao}
-                      </span>
-                    )}
-                  </div>
-                  <p className="management-muted">
-                    {isCollection ? (
-                      <>Coletado de <strong>Agenda UnB Notícias</strong> · {formatDate(event.coletado_em)}</>
-                    ) : (
-                      <>Enviada por <strong>{event.autor_nome}</strong> · {formatDate(event.criado_em)}</>
-                    )}
-                  </p>
-                  <dl className="suggestion-details">
-                    <div>
-                      <dt><Icon>event</Icon>Quando</dt>
-                      <dd>{formatSuggestionWhen(event)}</dd>
-                    </div>
-                    <div>
-                      <dt><Icon>location_on</Icon>Onde</dt>
-                      <dd>{[event.campus, event.localizacao].filter(Boolean).join(' · ') || 'Local não informado'}</dd>
-                    </div>
-                  </dl>
-                  <p className="suggestion-description">{event.descricao || 'Nenhuma descrição informada.'}</p>
-                  <div className="management-actions" style={{ gap: '16px' }}>
-                    {originUrl && (
-                      <a className="management-link" href={originUrl} target="_blank" rel="noopener noreferrer">
-                        Ver fonte oficial (UnB Notícias)<Icon>open_in_new</Icon><span className="sr-only"> (nova aba)</span>
-                      </a>
-                    )}
-                    {externalUrl && externalUrl !== originUrl && (
-                      <a className="management-link" href={externalUrl} target="_blank" rel="noopener noreferrer">
-                        Abrir link do evento<Icon>open_in_new</Icon><span className="sr-only"> (nova aba)</span>
-                      </a>
-                    )}
-                  </div>
-                  {event.justificativa_recusa && (
-                    <div className="suggestion-reason">
-                      <strong>Justificativa registrada</strong>
-                      <p>{event.justificativa_recusa}</p>
-                    </div>
-                  )}
-                </div>
-                {status === 'pendente' && (
-                  <footer className="suggestion-actions">
-                    <span className="management-muted">
-                      {missingDate
-                        ? 'Item sem data na fonte: só pode ser aprovado após definição de data.'
-                        : pastDate
-                          ? 'A data deste evento já passou. Confira antes de aprovar.'
-                          : 'A aprovação publica este evento no catálogo público.'}
-                    </span>
-                    <div className="management-actions">
-                      <button type="button" className="manage-button" onClick={() => openDecision(event, 'rejeitado')}>
-                        <Icon>close</Icon>Recusar
-                      </button>
-                      <button
-                        type="button"
-                        className="manage-button primary"
-                        disabled={missingDate}
-                        title={missingDate ? 'Eventos sem data não podem ser publicados diretamente.' : undefined}
-                        onClick={() => openDecision(event, 'aprovado')}
-                      >
-                        <Icon>check</Icon>Aprovar
-                      </button>
-                    </div>
-                  </footer>
-                )}
-              </article>
-            );
-          })}
+          {filteredItems.map(event => (
+            <SuggestionCard
+              key={event.id}
+              event={event}
+              isCollection={isCollection}
+              status={status}
+              onOpenDecision={openDecision}
+            />
+          ))}
         </section>
       )}
 
       {!error && <Pagination page={page} total={result.total} onPage={setPage} busy={loading} />}
 
       {decision && (
-        <Modal
-          title={decision.status === 'rejeitado' ? 'Recusar item' : 'Aprovar evento'}
+        <SuggestionDecisionModal
+          decision={decision}
+          isCollection={isCollection}
+          reason={reason}
+          setReason={setReason}
+          decisionError={decisionError}
           busy={busy}
           onClose={() => setDecision(null)}
-        >
-          <form onSubmit={submit}>
-            <p className="dialog-event-title">{decision.event.titulo}</p>
-            {decision.status === 'rejeitado' ? (
-              <label className="management-field">
-                Justificativa <span className="management-muted">(obrigatória)</span>
-                <textarea
-                  autoFocus
-                  required
-                  maxLength={2000}
-                  rows={5}
-                  value={reason}
-                  onChange={e => setReason(e.target.value)}
-                  aria-describedby="reason-help"
-                  placeholder={isCollection
-                    ? 'Registre o motivo da recusa deste item da coleta.'
-                    : 'Explique o que precisa ser ajustado para orientar o estudante.'}
-                />
-                <small id="reason-help">
-                  {isCollection ? 'Ficará registrado no histórico de moderação.' : 'O estudante receberá este texto nas notificações.'} {reason.length}/2000
-                </small>
-              </label>
-            ) : (
-              <p>
-                {isCollection
-                  ? 'O evento coletado será publicado imediatamente no catálogo público.'
-                  : 'O evento será publicado na agenda e o estudante receberá uma notificação de aprovação.'}
-              </p>
-            )}
-            <Feedback error={decisionError} />
-            <footer className="dialog-actions">
-              <button type="button" className="manage-button" disabled={busy} onClick={() => setDecision(null)}>
-                Cancelar
-              </button>
-              <button type="submit" className="manage-button primary" disabled={busy}>
-                {busy ? 'Enviando…' : decision.status === 'rejeitado' ? 'Confirmar recusa' : 'Aprovar e publicar'}
-              </button>
-            </footer>
-          </form>
-        </Modal>
+          onSubmit={submit}
+        />
       )}
     </ManagementShell>
   );

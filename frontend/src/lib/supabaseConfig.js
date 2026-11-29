@@ -10,14 +10,14 @@ export function getSupabaseConfig(env) {
   for (const [name, value] of Object.entries(env)) {
     if (!name.startsWith('VITE_') || typeof value !== 'string') continue;
     let role;
-    try { role = JSON.parse(atob(value.trim().split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role; } catch { /* Not a JWT. */ }
+    try { role = JSON.parse(atob(value.trim().split('.')[1].replaceAll('-', '+').replaceAll('_', '/'))).role; } catch { /* Not a JWT. */ }
     if (value.includes('sb_secret_') || role === 'service_role') {
       throw new Error(`${name}: chave secreta proibida no frontend. Use uma chave publishable ou anon.`);
     }
   }
   if (!key.startsWith('sb_publishable_')) {
     let role;
-    try { role = JSON.parse(atob(key.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role; } catch { /* Invalid key. */ }
+    try { role = JSON.parse(atob(key.split('.')[1].replaceAll('-', '+').replaceAll('_', '/'))).role; } catch { /* Invalid key. */ }
     if (role !== 'anon') throw new Error('A chave pública do Supabase deve ser publishable ou anon.');
   }
   return { url, key };
