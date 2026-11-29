@@ -409,11 +409,83 @@ def test_fallback_uses_fixed_allowlist_and_openai_compatible_payload():
     fallback = OpenAICompatibleFallbackProvider(config, transport=httpx.MockTransport(handler))
     assert fallback.extract([TextPage(1, "texto aprovado")]) == '{"candidatos": []}'
     assert seen["url"] == "https://api.groq.com/openai/v1/chat/completions"
-    assert seen["body"]["model"] == "llama-3.3-70b-versatile"
+    assert seen["body"]["model"] == "openai/gpt-oss-120b"
     assert "store" not in seen["body"]
     assert "tools" not in seen["body"]
     assert seen["body"]["temperature"] == 0
     assert json.loads(seen["body"]["messages"][1]["content"])["paginas"][0]["texto"] == "texto aprovado"
+
+
+def test_groq_allowlist_accepts_alternative_model_and_rejects_deprecated():
+    cfg = ProcessingConfig.from_env({
+        "SYLLABUS_PROVIDER_TERMS_READY": "true",
+        "SYLLABUS_FALLBACK_PROVIDER": "groq",
+        "SYLLABUS_FALLBACK_API_KEY": "groq-secret",
+        "SYLLABUS_FALLBACK_MODEL": "openai/gpt-oss-20b",
+    })
+    assert cfg.fallback_model == "openai/gpt-oss-20b"
+    assert cfg.fallback_timeout_seconds == 15.0
+
+    with pytest.raises(ValueError, match="allowlist"):
+        ProcessingConfig.from_env({
+            "SYLLABUS_PROVIDER_TERMS_READY": "true",
+            "SYLLABUS_FALLBACK_PROVIDER": "groq",
+            "SYLLABUS_FALLBACK_API_KEY": "groq-secret",
+            "SYLLABUS_FALLBACK_MODEL": "llama-3.3-70b-versatile",
+        })
+
+    with pytest.raises(ValueError, match="allowlist"):
+        ProcessingConfig(
+            provider_terms_ready=True,
+            fallback_provider="groq",
+            fallback_api_key="groq-secret",
+            fallback_model="unlisted/paid-model",
+        )
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "expected_reason", "expected_retryable", "expected_rate_limited"),
+    [
+        (
+            404,
+            {"error": {"message": "The model `llama-3.3-70b-versatile` does not exist", "code": "model_not_found"}},
+            "fallback_http_404_model",
+            False,
+            False,
+        ),
+        (
+            401,
+            {"error": {"message": "Invalid API Key SEGREDO_VAZADO", "code": "invalid_api_key"}},
+            "fallback_http_401_api_key",
+            False,
+            False,
+        ),
+        (
+            429,
+            {"error": {"message": "Rate limit reached for model", "type": "requests"}},
+            "fallback_http_429_rate_limit",
+            True,
+            True,
+        ),
+    ],
+)
+def test_fallback_http_errors_produce_sanitized_diagnostic_tags(
+    status_code, body, expected_reason, expected_retryable, expected_rate_limited
+):
+    handler = lambda _request: httpx.Response(status_code, json=body)
+    config = ProcessingConfig(
+        provider_terms_ready=True,
+        fallback_provider="groq",
+        fallback_api_key="groq-secret",
+    )
+    fallback = OpenAICompatibleFallbackProvider(config, transport=httpx.MockTransport(handler))
+    with pytest.raises(ProcessingError) as caught:
+        fallback.extract([TextPage(1, "texto aprovado")])
+    assert caught.value.code == "falha_ia"
+    assert caught.value.reason == expected_reason
+    assert caught.value.retryable is expected_retryable
+    assert caught.value.rate_limited is expected_rate_limited
+    assert "SEGREDO_VAZADO" not in str(caught.value) + caught.value.reason
 
 
 def test_fallback_only_runs_after_gemini_remote_failure_and_empty_success_is_final():
@@ -515,8 +587,8 @@ def test_fallback_blocked_on_local_error_budget_and_resets_state_between_calls()
 
     class CountingFallback:
         provider_name = "groq"
-        model_name = "llama-3.3-70b-versatile"
-        timeout = 8.0
+        model_name = "openai/gpt-oss-120b"
+        timeout = 15.0
         calls = 0
 
         def extract(self, pages):
@@ -550,7 +622,7 @@ def test_fallback_blocked_on_local_error_budget_and_resets_state_between_calls()
 
     routed.set_deadline(time_mod.monotonic() + 5.0)
     assert routed.extract([TextPage(1, "texto")]) == '{"candidatos": []}'
-    assert fallback.timeout == 8.0
+    assert fallback.timeout == 15.0
     assert routed.fallback_used is True
     assert routed.primary_error_reason == "http_503"
 
@@ -640,10 +712,10 @@ def test_gemini_failures_route_to_fallback_and_persist_metadata(job, gemini_fail
         candidate = db.scalar(select(AssessmentCandidate).where(AssessmentCandidate.plano_id == sid))
         assert plan.status == "concluido"
         assert plan.provedor_ia == "groq"
-        assert plan.modelo_ia == "llama-3.3-70b-versatile"
+        assert plan.modelo_ia == "openai/gpt-oss-120b"
         assert plan.cost_reserved_usd == Decimal("0")
         assert candidate.provedor_ia == "groq"
-        assert candidate.modelo_ia == "llama-3.3-70b-versatile"
+        assert candidate.modelo_ia == "openai/gpt-oss-120b"
 
 
 @pytest.fixture
@@ -1014,7 +1086,7 @@ def test_fallback_environment_is_opt_in_and_secret_is_hidden(monkeypatch):
     monkeypatch.setenv("SYLLABUS_FALLBACK_API_KEY", "fallback-secret")
     monkeypatch.delenv("SYLLABUS_FALLBACK_MODEL", raising=False)
     config = ProcessingConfig.from_env()
-    assert config.fallback_model == "llama-3.3-70b-versatile"
+    assert config.fallback_model == "openai/gpt-oss-120b"
     assert "fallback-secret" not in repr(config)
 
     monkeypatch.delenv("SYLLABUS_FALLBACK_API_KEY")
@@ -1406,7 +1478,7 @@ def test_local_syllabus_readiness_checks_dialect_flags_and_secrets(monkeypatch):
     fallback_env = {
         **ready_env,
         "SYLLABUS_FALLBACK_PROVIDER": "groq",
-        "SYLLABUS_FALLBACK_MODEL": "llama-3.3-70b-versatile",
+        "SYLLABUS_FALLBACK_MODEL": "openai/gpt-oss-120b",
     }
     code, messages = privacy_module.check_local_syllabus_readiness(object(), fallback_env)
     joined = "\n".join(messages)
