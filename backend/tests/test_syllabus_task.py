@@ -54,10 +54,10 @@ def test_isolated_success_returns_only_validated_results():
 def test_isolated_success_preserves_fallback_provider_metadata():
     provider = SyntheticProvider()
     provider.provider_name = "groq"
-    provider.model_name = "llama-3.3-70b-versatile"
+    provider.model_name = "openai/gpt-oss-120b"
     output = run_isolated("sintetico.pdf", SyntheticStorage(), provider, ProcessingConfig())
     assert output.provider_name == "groq"
-    assert output.model_name == "llama-3.3-70b-versatile"
+    assert output.model_name == "openai/gpt-oss-120b"
 
 
 @pytest.mark.parametrize("stage", ["storage", "parser", "provider"])
