@@ -12,7 +12,11 @@ from sqlalchemy import func, select
 from src.database.models import AssessmentCandidate, PersonalEvent, Profile, Syllabus
 from src.modules.syllabus.extraction import TextPage, extract_pages, validate_candidates
 from src.modules.syllabus.gemini import GeminiProvider
-from src.modules.syllabus.fallback_provider import FallbackRoutingProvider, OpenAICompatibleFallbackProvider
+from src.modules.syllabus.fallback_provider import (
+    FallbackRoutingProvider,
+    OpenAICompatibleFallbackProvider,
+    build_syllabus_provider,
+)
 from src.modules.syllabus.processing_config import ProcessingConfig, ProcessingError
 from src.modules.syllabus.processing_task import process_document, run_isolated
 from src.modules.syllabus.worker import SyllabusWorker
@@ -481,6 +485,167 @@ def test_fallback_is_blocked_without_terms_and_openrouter_requires_free_model():
                          fallback_model="vendor/model:free\nAuthorization: leaked")
 
 
+def test_processing_config_rejects_unlisted_fallback_provider_and_accepts_env_mapping():
+    with pytest.raises(ValueError, match="não permitido"):
+        ProcessingConfig(provider_terms_ready=True, fallback_provider="anthropic", fallback_api_key="key")
+
+    cfg = ProcessingConfig.from_env({
+        "SYLLABUS_PROVIDER_TERMS_READY": "true",
+        "SYLLABUS_FALLBACK_PROVIDER": "mistral",
+        "SYLLABUS_FALLBACK_API_KEY": "mistral-secret",
+        "SYLLABUS_FALLBACK_TIMEOUT_SECONDS": "6",
+    })
+    assert cfg.fallback_provider == "mistral"
+    assert cfg.fallback_model == "mistral-small-latest"
+    assert cfg.fallback_timeout_seconds == 6.0
+    assert "mistral-secret" not in repr(cfg)
+
+    assert isinstance(build_syllabus_provider(ProcessingConfig()), GeminiProvider)
+    assert isinstance(build_syllabus_provider(cfg), FallbackRoutingProvider)
+
+
+def test_fallback_blocked_on_local_error_budget_and_resets_state_between_calls():
+    class LocalErrorPrimary:
+        model_name = "gemini-3.5-flash-lite"
+        calls = 0
+
+        def extract(self, pages):
+            self.calls += 1
+            raise ProcessingError("limite_paginas", reason="payload_too_large")
+
+    class CountingFallback:
+        provider_name = "groq"
+        model_name = "llama-3.3-70b-versatile"
+        timeout = 8.0
+        calls = 0
+
+        def extract(self, pages):
+            self.calls += 1
+            return '{"candidatos": []}'
+
+    fallback = CountingFallback()
+    routed = FallbackRoutingProvider(LocalErrorPrimary(), fallback)
+    with pytest.raises(ProcessingError) as local_exc:
+        routed.extract([TextPage(1, "texto")])
+    assert local_exc.value.code == "limite_paginas"
+    assert fallback.calls == 0
+
+    class RemoteFailPrimary:
+        model_name = "gemini-3.5-flash-lite"
+        should_fail = True
+
+        def extract(self, pages):
+            if self.should_fail:
+                raise ProcessingError("falha_ia", retryable=True, reason="http_503")
+            return '{"candidatos": []}'
+
+    import time as time_mod
+    primary = RemoteFailPrimary()
+    routed = FallbackRoutingProvider(primary, fallback)
+    routed.set_deadline(time_mod.monotonic() + 1.0)
+    with pytest.raises(ProcessingError) as budget_exc:
+        routed.extract([TextPage(1, "texto")])
+    assert budget_exc.value.reason == "fallback_budget_exhausted"
+    assert fallback.calls == 0
+
+    routed.set_deadline(time_mod.monotonic() + 5.0)
+    assert routed.extract([TextPage(1, "texto")]) == '{"candidatos": []}'
+    assert fallback.timeout == 8.0
+    assert routed.fallback_used is True
+    assert routed.primary_error_reason == "http_503"
+
+    primary.should_fail = False
+    assert routed.extract([TextPage(1, "texto")]) == '{"candidatos": []}'
+    assert routed.fallback_used is False
+    assert routed.primary_error_reason == ""
+
+
+def test_double_failure_combines_retry_rate_limit_and_sanitizes_reason(job, caplog):
+    worker, sessions, sid = job
+    gemini_transport = httpx.MockTransport(lambda req: httpx.Response(503, text="SECRET_GEMINI_DOC"))
+    fallback_transport = httpx.MockTransport(lambda req: httpx.Response(429, text="SECRET_FALLBACK_DOC"))
+    config = ProcessingConfig(
+        api_key="gemini-secret",
+        provider_terms_ready=True,
+        fallback_provider="groq",
+        fallback_api_key="fallback-secret",
+        retry_delay_seconds=2,
+        rate_limit_delay_seconds=65,
+    )
+    worker.config = config
+    worker.provider = FallbackRoutingProvider(
+        GeminiProvider(config, transport=gemini_transport),
+        OpenAICompatibleFallbackProvider(config, transport=fallback_transport),
+    )
+    worker.runner = process_document
+    before = datetime.now(timezone.utc)
+    with caplog.at_level(logging.INFO, logger="agenda_unb.syllabus.worker"):
+        assert worker.run_once()
+    with sessions() as db:
+        plan = db.get(Syllabus, sid)
+        assert plan.status == "pendente"
+        next_at = plan.next_attempt_at.replace(tzinfo=timezone.utc) if plan.next_attempt_at.tzinfo is None else plan.next_attempt_at
+        assert next_at >= before + timedelta(seconds=60)
+    assert "reason=fallback_http_429" in caplog.text
+    for secret in ("gemini-secret", "fallback-secret", "SECRET_GEMINI_DOC", "SECRET_FALLBACK_DOC"):
+        assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "gemini_failure",
+    [
+        httpx.Response(429, text="rate limit"),
+        httpx.Response(500, text="internal"),
+        httpx.Response(502, text="bad gateway"),
+        httpx.Response(503, text="unavailable"),
+        httpx.Response(504, text="gateway timeout"),
+        httpx.Response(401, text="unauthorized"),
+        httpx.Response(403, text="forbidden"),
+        httpx.Response(404, text="not found"),
+        httpx.Response(200, content=b"{malformed-json"),
+        httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": '{"not_candidates": []}'}]}}]}),
+        "timeout",
+        "connect_error",
+    ],
+)
+def test_gemini_failures_route_to_fallback_and_persist_metadata(job, gemini_failure):
+    worker, sessions, sid = job
+
+    def primary_handler(_request):
+        if gemini_failure == "timeout":
+            raise httpx.ReadTimeout("timeout")
+        if gemini_failure == "connect_error":
+            raise httpx.ConnectError("network down")
+        return gemini_failure
+
+    fallback_handler = lambda _request: httpx.Response(
+        200,
+        json={"choices": [{"message": {"content": raw_candidate()}}]},
+    )
+    config = ProcessingConfig(
+        api_key="gemini-secret",
+        provider_terms_ready=True,
+        fallback_provider="groq",
+        fallback_api_key="fallback-secret",
+    )
+    worker.config = config
+    worker.provider = FallbackRoutingProvider(
+        GeminiProvider(config, transport=httpx.MockTransport(primary_handler)),
+        OpenAICompatibleFallbackProvider(config, transport=httpx.MockTransport(fallback_handler)),
+    )
+    worker.runner = process_document
+    assert worker.run_once()
+    with sessions() as db:
+        plan = db.get(Syllabus, sid)
+        candidate = db.scalar(select(AssessmentCandidate).where(AssessmentCandidate.plano_id == sid))
+        assert plan.status == "concluido"
+        assert plan.provedor_ia == "groq"
+        assert plan.modelo_ia == "llama-3.3-70b-versatile"
+        assert plan.cost_reserved_usd == Decimal("0")
+        assert candidate.provedor_ia == "groq"
+        assert candidate.modelo_ia == "llama-3.3-70b-versatile"
+
+
 @pytest.fixture
 def job(api):
     _, sessions, auth, _ = api
@@ -631,6 +796,44 @@ def test_worker_persists_fallback_provider_and_releases_gemini_reservation(job, 
         assert plan.cost_reserved_usd == Decimal("0")
     assert "fallback_used=True" in caplog.text
     assert "primary_error_reason=http_503" in caplog.text
+
+
+def test_cached_extraction_reuses_and_preserves_fallback_provider_metadata(job):
+    worker, sessions, first_sid = job
+    second_sid = uuid4()
+    snapshot = approved_source("Prova 1 - 10/11/2026 - 14:00.")
+    with sessions() as db:
+        first = db.get(Syllabus, first_sid)
+        db.add(Syllabus(
+            id=second_sid,
+            user_id=first.user_id,
+            file_name="copia_fallback.pdf",
+            file_path=None,
+            status="pendente",
+            **{**snapshot, "queued_at": snapshot["queued_at"] + timedelta(seconds=1)},
+        ))
+        db.commit()
+
+    worker.provider.provider_name = "groq"
+    worker.provider.model_name = "llama-3.3-70b-versatile"
+    worker.provider.fallback_used = True
+    worker.provider.primary_error_reason = "http_503"
+    worker.runner = process_document
+    assert worker.run_once()
+    assert worker.provider.calls == 1
+
+    assert worker.run_once()
+    assert worker.provider.calls == 1  # Reaproveitou cache sem chamar provedor.
+
+    with sessions() as db:
+        second_plan = db.get(Syllabus, second_sid)
+        second_cand = db.scalar(select(AssessmentCandidate).where(AssessmentCandidate.plano_id == second_sid))
+        assert second_plan.status == "concluido"
+        assert second_plan.provedor_ia == "groq"
+        assert second_plan.modelo_ia == "llama-3.3-70b-versatile"
+        assert second_plan.cost_reserved_usd == Decimal("0")
+        assert second_cand.provedor_ia == "groq"
+        assert second_cand.modelo_ia == "llama-3.3-70b-versatile"
 
 
 def test_atomic_candidate_commit_failure_rolls_back(job, monkeypatch):

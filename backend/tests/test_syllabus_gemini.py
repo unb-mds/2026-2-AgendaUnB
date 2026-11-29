@@ -89,10 +89,15 @@ def _make_provider(handler, **config_overrides) -> GeminiProvider:
 
 def test_gemini_provider_validates_credentials_payload_and_response_paths():
     sample_pages = [TextPage(1, "Prova 1 10/11/2026")]
-    missing_auth = GeminiProvider(ProcessingConfig(api_key="", provider_terms_ready=False))
+    missing_terms = GeminiProvider(ProcessingConfig(api_key="test-key", provider_terms_ready=False))
     with pytest.raises(ProcessingError) as exc:
-        missing_auth.extract(sample_pages)
-    assert exc.value.reason == "missing_key_or_terms"
+        missing_terms.extract(sample_pages)
+    assert exc.value.reason == "missing_terms"
+
+    missing_key = GeminiProvider(ProcessingConfig(api_key="", provider_terms_ready=True))
+    with pytest.raises(ProcessingError) as exc:
+        missing_key.extract(sample_pages)
+    assert exc.value.reason == "missing_api_key"
 
     oversized = _make_provider(lambda req: httpx.Response(200), max_text_bytes=1)
     huge_pages = [TextPage(1, "x" * 20000)]

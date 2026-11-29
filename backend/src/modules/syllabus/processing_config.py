@@ -107,27 +107,28 @@ class ProcessingConfig:
                 Decimal(1000000)).quantize(Decimal("0.000001"), rounding="ROUND_UP")
 
     @classmethod
-    def from_env(cls):
-        model = os.getenv("GEMINI_MODEL", cls.model).strip()
-        if model != cls.model and not all(os.getenv(name) for name in (
+    def from_env(cls, env=None):
+        source = os.environ if env is None else env
+        model = source.get("GEMINI_MODEL", cls.model).strip()
+        if model != cls.model and not all(source.get(name) for name in (
             "GEMINI_INPUT_USD_PER_MILLION", "GEMINI_OUTPUT_USD_PER_MILLION"
         )):
             raise ValueError("Ao alterar GEMINI_MODEL, configure os dois preços por milhão de tokens.")
         return cls(
             model=model,
-            api_key=os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'"),
-            provider_terms_ready=os.getenv("SYLLABUS_PROVIDER_TERMS_READY", "false").lower() == "true",
-            fallback_provider=os.getenv("SYLLABUS_FALLBACK_PROVIDER", "").strip().lower(),
-            fallback_api_key=os.getenv("SYLLABUS_FALLBACK_API_KEY", "").strip().strip('"').strip("'"),
-            fallback_model=os.getenv("SYLLABUS_FALLBACK_MODEL", "").strip(),
-            fallback_timeout_seconds=float(os.getenv("SYLLABUS_FALLBACK_TIMEOUT_SECONDS", "8")),
-            timeout_seconds=float(os.getenv("SYLLABUS_AI_TIMEOUT_SECONDS", "25")),
-            attempt_timeout_seconds=float(os.getenv("SYLLABUS_ATTEMPT_TIMEOUT_SECONDS", "35")),
-            max_attempts=int(os.getenv("SYLLABUS_MAX_ATTEMPTS", "3")),
-            retry_delay_seconds=int(os.getenv("SYLLABUS_RETRY_DELAY_SECONDS", "4")),
-            rate_limit_delay_seconds=int(os.getenv("SYLLABUS_RATE_LIMIT_DELAY_SECONDS", "65")),
-            min_interval_seconds=float(os.getenv("SYLLABUS_MIN_INTERVAL_SECONDS", "4.0")),
-            max_file_cost_usd=Decimal(os.getenv("SYLLABUS_MAX_FILE_COST_USD", "0.12")),
-            input_usd_per_million=Decimal(os.getenv("GEMINI_INPUT_USD_PER_MILLION", "0.30")),
-            output_usd_per_million=Decimal(os.getenv("GEMINI_OUTPUT_USD_PER_MILLION", "2.50")),
+            api_key=source.get("GEMINI_API_KEY", "").strip().strip('"').strip("'"),
+            provider_terms_ready=source.get("SYLLABUS_PROVIDER_TERMS_READY", "false").lower() == "true",
+            fallback_provider=source.get("SYLLABUS_FALLBACK_PROVIDER", "").strip().lower(),
+            fallback_api_key=source.get("SYLLABUS_FALLBACK_API_KEY", "").strip().strip('"').strip("'"),
+            fallback_model=source.get("SYLLABUS_FALLBACK_MODEL", "").strip(),
+            fallback_timeout_seconds=float(source.get("SYLLABUS_FALLBACK_TIMEOUT_SECONDS", "8")),
+            timeout_seconds=float(source.get("SYLLABUS_AI_TIMEOUT_SECONDS", "25")),
+            attempt_timeout_seconds=float(source.get("SYLLABUS_ATTEMPT_TIMEOUT_SECONDS", "35")),
+            max_attempts=int(source.get("SYLLABUS_MAX_ATTEMPTS", "3")),
+            retry_delay_seconds=int(source.get("SYLLABUS_RETRY_DELAY_SECONDS", "4")),
+            rate_limit_delay_seconds=int(source.get("SYLLABUS_RATE_LIMIT_DELAY_SECONDS", "65")),
+            min_interval_seconds=float(source.get("SYLLABUS_MIN_INTERVAL_SECONDS", "4.0")),
+            max_file_cost_usd=Decimal(source.get("SYLLABUS_MAX_FILE_COST_USD", "0.12")),
+            input_usd_per_million=Decimal(source.get("GEMINI_INPUT_USD_PER_MILLION", "0.30")),
+            output_usd_per_million=Decimal(source.get("GEMINI_OUTPUT_USD_PER_MILLION", "2.50")),
         )

@@ -158,8 +158,10 @@ class GeminiProvider:
         return encoded
 
     def extract(self, pages: list[TextPage]) -> str:
-        if not self.config.api_key or not self.config.provider_terms_ready:
-            raise ProcessingError("falha_ia", reason="missing_key_or_terms")
+        if not self.config.provider_terms_ready:
+            raise ProcessingError("falha_ia", reason="missing_terms")
+        if not self.config.api_key:
+            raise ProcessingError("falha_ia", reason="missing_api_key")
         encoded = self._build_encoded_payload(pages)
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.config.model}:generateContent"
         started = time.monotonic()

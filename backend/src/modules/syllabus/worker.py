@@ -18,8 +18,7 @@ from sqlalchemy import or_, select, update
 from src.database.connection import SessionLocal
 from src.database.models import AssessmentCandidate, ClassOffering, Syllabus, SyllabusVersion
 from src.modules.syllabus.extraction import CandidateData, ExtractionResult, VERSION
-from src.modules.syllabus.fallback_provider import FallbackRoutingProvider, OpenAICompatibleFallbackProvider
-from src.modules.syllabus.gemini import GeminiProvider
+from src.modules.syllabus.fallback_provider import build_syllabus_provider
 from src.modules.syllabus.processing_config import ERROR_MESSAGES, ProcessingConfig, ProcessingError
 from src.modules.syllabus.processing_task import DocumentResult, run_in_worker
 from src.modules.syllabus.privacy import privacy_checks
@@ -150,7 +149,7 @@ class SyllabusWorker:
                     Syllabus.ano == lease.year,
                     Syllabus.disciplina == lease.subject_name,
                     Syllabus.versao_processamento == VERSION,
-                    Syllabus.provedor_ia == "google",
+                    Syllabus.provedor_ia.in_(("google", "groq", "openrouter", "mistral")),
                     Syllabus.approved_version_id.is_not(None),
                     Syllabus.processado_em >= _CACHE_CUTOFF,
                 )
@@ -167,8 +166,13 @@ class SyllabusWorker:
             if candidates is None:
                 return None
             page_count = len(pages) if pages[0]["pagina"] is not None else None
+            provider_name = source.provedor_ia or "google"
             model_name = source.modelo_ia or self.config.model
-            return DocumentResult(page_count, ExtractionResult(candidates), "google", model_name), "google", model_name
+            return (
+                DocumentResult(page_count, ExtractionResult(candidates), provider_name, model_name),
+                provider_name,
+                model_name,
+            )
 
     def claim(self) -> Lease | None:
         now = utcnow()
@@ -423,8 +427,7 @@ def _build_worker_from_env(parser: argparse.ArgumentParser) -> SyllabusWorker:
         parser.exit(2, "Pré-requisitos de privacidade ausentes: " + ", ".join(missing) + ".\n")
     if not config.provider_terms_ready:
         parser.exit(2, "Gemini aguarda validação de termos e elegibilidade S7-B02.\n")
-    fallback = OpenAICompatibleFallbackProvider(config) if config.fallback_provider and config.fallback_api_key else None
-    provider = FallbackRoutingProvider(GeminiProvider(config), fallback)
+    provider = build_syllabus_provider(config)
     return SyllabusWorker(SessionLocal, None, provider, config, pace=True)
 
 

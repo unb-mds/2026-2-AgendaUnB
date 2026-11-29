@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from src.modules.syllabus.fallback_provider import FallbackRoutingProvider, build_syllabus_provider
 from src.modules.syllabus.processing_config import ProcessingConfig, ProcessingError
 from src.modules.syllabus.processing_task import run_in_worker, run_isolated
 from syllabus_samples import make_pdf
@@ -136,3 +137,36 @@ def test_run_in_worker_preserves_fallback_provider_metadata():
     assert output.model_name == "llama-3.3-70b-versatile"
     assert output.fallback_used
     assert output.primary_error_reason == "http_503"
+
+
+class _PicklableFailingPrimary:
+    model_name = "gemini-3.5-flash-lite"
+
+    def extract(self, _pages):
+        raise ProcessingError("falha_ia", retryable=True, reason="http_503")
+
+
+class _PicklableSuccessFallback:
+    provider_name = "groq"
+    model_name = "llama-3.3-70b-versatile"
+    timeout = 8.0
+
+    def extract(self, _pages):
+        return '{"candidatos": []}'
+
+
+def test_isolated_spawn_runs_picklable_fallback_routing_provider():
+    routed = FallbackRoutingProvider(_PicklableFailingPrimary(), _PicklableSuccessFallback())
+    output = run_isolated("sintetico.pdf", SyntheticStorage(), routed, ProcessingConfig())
+    assert output.provider_name == "groq"
+    assert output.model_name == "llama-3.3-70b-versatile"
+    assert output.fallback_used is True
+    assert output.primary_error_reason == "http_503"
+
+    built = build_syllabus_provider(ProcessingConfig(
+        api_key="g-key",
+        provider_terms_ready=True,
+        fallback_provider="groq",
+        fallback_api_key="f-key",
+    ))
+    assert isinstance(built, FallbackRoutingProvider)

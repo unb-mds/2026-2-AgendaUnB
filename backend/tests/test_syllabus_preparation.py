@@ -120,7 +120,21 @@ def test_approval_requires_exact_text_consent_and_valid_source(api, monkeypatch,
 def test_terms_gate_blocks_approval(api, monkeypatch):
     monkeypatch.setenv("SYLLABUS_PROVIDER_TERMS_READY", "false")
     sid, preview = prepare(api)
+    assert preview["provider"] == "Google Gemini API"
     assert api[0].post(f"/api/v1/syllabus/{sid}/extractions", json=approval(preview)).status_code == 503
+
+
+def test_preview_exposes_fallback_provider_only_when_enabled(api, monkeypatch):
+    monkeypatch.setenv("SYLLABUS_PROVIDER_TERMS_READY", "true")
+    monkeypatch.setenv("SYLLABUS_FALLBACK_PROVIDER", "groq")
+    monkeypatch.delenv("SYLLABUS_FALLBACK_API_KEY", raising=False)
+    _, preview_without_key = prepare(api)
+    assert preview_without_key["provider"] == "Google Gemini API"
+
+    monkeypatch.setenv("SYLLABUS_FALLBACK_API_KEY", "fallback-secret")
+    _, preview_with_fallback = prepare(api)
+    assert preview_with_fallback["provider"] == "Google Gemini API (contingência: Groq)"
+    assert "fallback-secret" not in json.dumps(preview_with_fallback)
 
 
 def test_historic_approved_snapshot_is_blocked_without_mutating_it(api, monkeypatch, caplog):

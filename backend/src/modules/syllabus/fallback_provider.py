@@ -5,7 +5,7 @@ import time
 
 import httpx
 
-from src.modules.syllabus.gemini import SYSTEM_INSTRUCTION
+from src.modules.syllabus.gemini import GeminiProvider, SYSTEM_INSTRUCTION
 from src.modules.syllabus.extraction import validate_candidates
 from src.modules.syllabus.processing_config import ProcessingConfig, ProcessingError
 
@@ -111,11 +111,14 @@ class FallbackRoutingProvider:
         )
 
     def _run_fallback(self, pages, primary_error: ProcessingError):
+        has_timeout = hasattr(self.fallback, "timeout")
+        original_timeout = getattr(self.fallback, "timeout", None)
         if self.deadline is not None:
             remaining = self.deadline - time.monotonic()
             if remaining < 2:
                 raise ProcessingError("tempo_esgotado", retryable=True, reason="fallback_budget_exhausted") from None
-            self.fallback.timeout = min(self.fallback.timeout, remaining)
+            if has_timeout and isinstance(original_timeout, (int, float)):
+                self.fallback.timeout = min(original_timeout, remaining)
         self.primary_error_reason = primary_error.reason if re.fullmatch(
             r"[a-z0-9_]{1,40}", primary_error.reason or ""
         ) else "remote_failure"
@@ -127,22 +130,38 @@ class FallbackRoutingProvider:
             self.fallback_used = True
             return result
         except ProcessingError as fallback_error:
+            raw_reason = fallback_error.reason or "failed"
+            prefixed = raw_reason if raw_reason.startswith("fallback_") else f"fallback_{raw_reason}"
+            reason = re.sub(r"[^a-z0-9_]", "_", prefixed.lower()).strip("_")[:40] or "fallback_failed"
             raise ProcessingError(
                 fallback_error.code,
                 retryable=primary_error.retryable or fallback_error.retryable,
                 rate_limited=primary_error.rate_limited or fallback_error.rate_limited,
-                reason="fallback_" + (fallback_error.reason or "failed"),
+                reason=reason,
             ) from None
+        finally:
+            if has_timeout:
+                self.fallback.timeout = original_timeout
 
     def extract(self, pages):
+        self.fallback_used = False
+        self.primary_error_reason = ""
         try:
             result = self.primary.extract(pages)
             validate_candidates(result, pages, **self.validation_context)
             self.provider_name = "google"
             self.model_name = getattr(self.primary, "model_name", "")
-            self.fallback_used = False
             return result
         except ProcessingError as primary_error:
             if not self._should_use_fallback(primary_error):
                 raise
             return self._run_fallback(pages, primary_error)
+
+
+def build_syllabus_provider(config: ProcessingConfig, *, transport=None):
+    """Monta o provedor principal (Gemini) com contingência opcional a custo zero."""
+    primary = GeminiProvider(config, transport=transport)
+    if config.fallback_provider and config.fallback_api_key:
+        fallback = OpenAICompatibleFallbackProvider(config, transport=transport)
+        return FallbackRoutingProvider(primary, fallback)
+    return primary

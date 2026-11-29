@@ -152,13 +152,31 @@ def owned_plan(db, user_id, sid, *, lock=False):
     return plan
 
 
+_FALLBACK_PROVIDER_LABELS = {
+    "groq": "Groq",
+    "openrouter": "OpenRouter",
+    "mistral": "Mistral",
+}
+
+
+def _preview_provider_label() -> str:
+    fallback_provider = os.getenv("SYLLABUS_FALLBACK_PROVIDER", "").strip().lower()
+    fallback_key = os.getenv("SYLLABUS_FALLBACK_API_KEY", "").strip().strip('"').strip("'")
+    fallback_model = os.getenv("SYLLABUS_FALLBACK_MODEL", "").strip()
+    if fallback_provider not in _FALLBACK_PROVIDER_LABELS or not fallback_key:
+        return "Google Gemini API"
+    if fallback_provider == "openrouter" and fallback_model not in ("", "openrouter/free") and not fallback_model.endswith(":free"):
+        return "Google Gemini API"
+    return f"Google Gemini API (contingência: {_FALLBACK_PROVIDER_LABELS[fallback_provider]})"
+
+
 def preview(plan):
     pages = plan.approved_pages or plan.prepared_pages
     if not pages:
         raise HTTPException(409, "Este plano precisa ser preparado novamente antes de enviar texto à IA.")
     return {"id": str(plan.id), "pages": pages, "textHash": text_hash(pages),
             "authorizationRequired": plan.authorized_at is None,
-            "provider": "Google Gemini API", "providerAvailable": os.getenv("SYLLABUS_PROVIDER_TERMS_READY", "false").lower() == "true", "maxTextBytes": MAX_TEXT_BYTES,
+            "provider": _preview_provider_label(), "providerAvailable": os.getenv("SYLLABUS_PROVIDER_TERMS_READY", "false").lower() == "true", "maxTextBytes": MAX_TEXT_BYTES,
             "warning": "A preparação mascara os dados pessoais detectados. Evite incluir conteúdo pessoal, sensível ou confidencial.",
             "preparationDurationMs": plan.preparation_duration_ms,
             "redactedCount": plan.redacted_count,
