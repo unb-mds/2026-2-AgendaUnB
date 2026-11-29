@@ -36,18 +36,30 @@ def stop(child):
         child.kill()
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--backend-port', type=int, default=8000)
-    parser.add_argument('--frontend-port', type=int, default=5173)
-    args = parser.parse_args()
-    backend = available_port(args.backend_port)
-    frontend = available_port(args.frontend_port)
+_SECRET_KEYS = (
+    'GEMINI_API_KEY',
+    'SYLLABUS_FALLBACK_API_KEY',
+    'DATABASE_URL',
+    'SUPABASE_SERVICE_ROLE_KEY',
+    'GOOGLE_TOKEN_ENCRYPTION_KEY',
+    'GOOGLE_CALENDAR_CLIENT_SECRET',
+    'SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET',
+    'SMTP_PASS',
+)
+
+
+def _resolve_ports(requested_backend: int, requested_frontend: int) -> tuple[int, int]:
+    backend = available_port(requested_backend)
+    frontend = available_port(requested_frontend)
     if frontend == backend:
         frontend = available_port(frontend + 1)
-    for label, requested, actual in [('API', args.backend_port, backend), ('Frontend', args.frontend_port, frontend)]:
+    for label, requested, actual in [('API', requested_backend, backend), ('Frontend', requested_frontend, frontend)]:
         if requested != actual:
             print(f'[INFO] Porta {requested} ocupada. {label} usará {actual}; o serviço existente será preservado.', flush=True)
+    return backend, frontend
+
+
+def _build_envs(backend: int, frontend: int) -> tuple[dict[str, str], dict[str, str]]:
     base_env = os.environ.copy()
     from dotenv import dotenv_values, load_dotenv
     dotenv_path = ROOT / '.env'
@@ -65,17 +77,48 @@ def main():
     backend_env['CORS_ORIGINS'] = ','.join(dict.fromkeys(cors_items))
 
     frontend_env = base_env.copy()
-    for secret_key in (
-        'GEMINI_API_KEY',
-        'DATABASE_URL',
-        'SUPABASE_SERVICE_ROLE_KEY',
-        'GOOGLE_TOKEN_ENCRYPTION_KEY',
-        'GOOGLE_CALENDAR_CLIENT_SECRET',
-        'SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET',
-        'SMTP_PASS',
-    ):
+    for secret_key in _SECRET_KEYS:
         frontend_env.pop(secret_key, None)
     frontend_env['AGENDA_BACKEND_PORT'] = str(backend)
+    return backend_env, frontend_env
+
+
+def _wait_for_api(api: subprocess.Popen, backend: int) -> None:
+    deadline = time.monotonic() + 30
+    while True:
+        if api.poll() is not None:
+            raise RuntimeError('A API encerrou durante a inicialização.')
+        try:
+            with urllib.request.urlopen(f'http://127.0.0.1:{backend}/health', timeout=1) as response:
+                if response.status == 200:
+                    return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError('A API não respondeu em 30 segundos.')
+            time.sleep(.25)
+
+
+def _check_catalog_and_privacy() -> tuple[bool, bool]:
+    from sqlalchemy import text
+    from src.database.connection import engine
+    from src.modules.syllabus.privacy import privacy_checks
+
+    try:
+        with engine.connect() as connection:
+            has_catalog = bool(connection.scalar(text("select exists(select 1 from public.sincronizacoes_catalogo where status='concluida')")))
+            privacy_ok = all(privacy_checks(connection).values())
+            return has_catalog, privacy_ok
+    finally:
+        engine.dispose()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--backend-port', type=int, default=8000)
+    parser.add_argument('--frontend-port', type=int, default=5173)
+    args = parser.parse_args()
+    backend, frontend = _resolve_ports(args.backend_port, args.frontend_port)
+    backend_env, frontend_env = _build_envs(backend, frontend)
 
     options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
     def interrupted(signum, frame):
@@ -86,19 +129,10 @@ def main():
     children = []
     try:
         sys.path.insert(0, str(ROOT / 'backend'))
-        from sqlalchemy import text
-        from src.database.connection import engine
-        from src.modules.syllabus.privacy import privacy_checks
         from src.modules.syllabus.processing_config import ProcessingConfig
         from src.modules.syllabus.worker import worker_ready_to_spawn
 
-        try:
-            with engine.connect() as connection:
-                has_catalog = bool(connection.scalar(text("select exists(select 1 from public.sincronizacoes_catalogo where status='concluida')")))
-                privacy_ok = all(privacy_checks(connection).values())
-        finally:
-            engine.dispose()
-
+        has_catalog, privacy_ok = _check_catalog_and_privacy()
         should_start_worker = worker_ready_to_spawn() and privacy_ok
         api_env = backend_env.copy()
         if should_start_worker:
@@ -106,18 +140,7 @@ def main():
 
         api = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'src.main:app', '--host', '127.0.0.1', '--port', str(backend)], cwd=ROOT / 'backend', env=api_env, **options)
         children.append(api)
-        deadline = time.monotonic() + 30
-        while True:
-            if api.poll() is not None:
-                raise RuntimeError('A API encerrou durante a inicialização.')
-            try:
-                with urllib.request.urlopen(f'http://127.0.0.1:{backend}/health', timeout=1) as response:
-                    if response.status == 200:
-                        break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise RuntimeError('A API não respondeu em 30 segundos.')
-                time.sleep(.25)
+        _wait_for_api(api, backend)
         # A primeira leitura exige uma publicação; carregue fora do ciclo HTTP.
         if not has_catalog:
             print('[INFO] Primeira carga do catálogo em andamento. A interface será liberada após a publicação completa.', flush=True)

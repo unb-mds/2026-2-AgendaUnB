@@ -85,24 +85,24 @@ export default function EventCalendar({
           </button>
         </div>
         <h3 className="calendar-period" aria-live="polite" aria-atomic="true">{title}</h3>
-        <div className="btn-toggle-group events-view-toggle calendar-mode" role="group" aria-label="Período do calendário">
+        <fieldset className="btn-toggle-group events-view-toggle calendar-mode" aria-label="Período do calendário">
           <button type="button" className={`btn-toggle-item ${mode === 'month' ? 'active' : ''}`} aria-pressed={mode === 'month'} onClick={() => setMode('month')}>Mês</button>
           <button type="button" className={`btn-toggle-item ${mode === 'week' ? 'active' : ''}`} aria-pressed={mode === 'week'} onClick={() => setMode('week')}>Semana</button>
-        </div>
+        </fieldset>
       </div>
       {loading && <EventsLoading />}
       {!loading && !error && !hasEvents && (
-        <div className="calendar-empty" role="status">
+        <output className="calendar-empty">
           <p>Nenhum evento encontrado neste {mode === 'month' ? 'mês' : 'período'} com os filtros atuais.</p>
           {hasActiveFilters && onClearFilters && (
             <button type="button" className="manage-button" onClick={onClearFilters} style={{ marginTop: '8px' }}>
               Limpar filtros
             </button>
           )}
-        </div>
+        </output>
       )}
       <p className="calendar-scroll-hint">Deslize para os lados para ver todos os dias.</p>
-      <div className="calendar-scroll" hidden={loading || error} tabIndex={0} role="region" aria-label="Dias e eventos. Em telas pequenas, role horizontalmente para ver todos os dias.">
+      <section className="calendar-scroll" hidden={loading || error} aria-label="Dias e eventos. Em telas pequenas, role horizontalmente para ver todos os dias.">
         <div className="calendar-grid">
           {weekdays.map(day => <div className="calendar-weekday" key={day} aria-hidden="true">{day}</div>)}
           {days.map(day => {
@@ -136,7 +136,7 @@ export default function EventCalendar({
             );
           })}
         </div>
-      </div>
+      </section>
     </section>
   );
 }

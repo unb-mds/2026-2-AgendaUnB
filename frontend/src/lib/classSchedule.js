@@ -20,6 +20,33 @@ function blockStart(classes) {
   return slots[0][0];
 }
 
+function parseScheduleCode(code) {
+  const match = /^([2-7]+)([MTN])([1-6]+)$/.exec(code);
+  if (!match) return null;
+  const [, days, shift, hours] = match;
+  const slots = [];
+  for (const hour of hours) {
+    const period = periods[shift][Number(hour) - 1];
+    if (!period) return null;
+    slots.push(period);
+  }
+  return { days, slots };
+}
+
+function collectScheduleByDay(schedule) {
+  const byDay = new Map();
+  for (const code of schedule.trim().toUpperCase().split(/[\s,;]+/)) {
+    const parsed = parseScheduleCode(code);
+    if (!parsed) return null;
+    for (const day of parsed.days) {
+      const classes = byDay.get(day) || new Map();
+      for (const [start, end] of parsed.slots) classes.set(start, end);
+      byDay.set(day, classes);
+    }
+  }
+  return byDay;
+}
+
 export function classStartOnDate(schedule, date) {
   if (typeof schedule !== 'string' || !schedule.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return '';
   const day = new Date(`${date}T00:00:00Z`);
@@ -28,14 +55,10 @@ export function classStartOnDate(schedule, date) {
   const classes = new Map();
 
   for (const code of schedule.trim().toUpperCase().split(/[\s,;]+/)) {
-    const match = /^([2-7]+)([MTN])([1-6]+)$/.exec(code);
-    if (!match) return '';
-    const [, days, shift, hours] = match;
-    for (const hour of hours) {
-      const period = periods[shift][Number(hour) - 1];
-      if (!period) return '';
-      if (days.includes(weekday)) classes.set(period[0], period[1]);
-    }
+    const parsed = parseScheduleCode(code);
+    if (!parsed) return '';
+    if (!parsed.days.includes(weekday)) continue;
+    for (const [start, end] of parsed.slots) classes.set(start, end);
   }
 
   return blockStart(classes);
@@ -43,27 +66,8 @@ export function classStartOnDate(schedule, date) {
 
 export function defaultClassStart(schedule) {
   if (typeof schedule !== 'string' || !schedule.trim()) return '';
-  const byDay = new Map();
-
-  for (const code of schedule.trim().toUpperCase().split(/[\s,;]+/)) {
-    const match = /^([2-7]+)([MTN])([1-6]+)$/.exec(code);
-    if (!match) return '';
-    const [, days, shift, hours] = match;
-    for (const day of days) {
-      let classes = byDay.get(day);
-      if (!classes) {
-        classes = new Map();
-        byDay.set(day, classes);
-      }
-      for (const hour of hours) {
-        const period = periods[shift][Number(hour) - 1];
-        if (!period) return '';
-        classes.set(period[0], period[1]);
-      }
-    }
-  }
-
-  if (!byDay.size) return '';
+  const byDay = collectScheduleByDay(schedule);
+  if (!byDay?.size) return '';
   const starts = new Set();
   for (const classes of byDay.values()) {
     const start = blockStart(classes);

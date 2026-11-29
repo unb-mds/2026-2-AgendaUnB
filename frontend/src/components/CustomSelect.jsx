@@ -2,6 +2,29 @@ import { useEffect, useId, useRef, useState } from 'react';
 
 const normalizeSearch = text => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-BR');
 
+function resolveSelectedValues(multiple, value) {
+  if (!multiple) return [];
+  if (Array.isArray(value)) return value;
+  return value ? [value] : [];
+}
+
+function formatTriggerLabel(multiple, selectedList, selected, placeholder) {
+  if (!multiple) return selected?.label ?? placeholder;
+  if (selectedList.length === 0) return placeholder;
+  if (selectedList.length === 1) return selectedList[0].label;
+  return `${selectedList[0].label} +${selectedList.length - 1}`;
+}
+
+function formatTriggerTitle(multiple, selectedList, selected) {
+  if (!multiple) return selected?.title;
+  return selectedList.length > 0 ? selectedList.map(option => option.label).join(', ') : undefined;
+}
+
+function isOptionSelected(option, multiple, selectedValues, value) {
+  if (!multiple) return option.value === value;
+  return option.isClear ? selectedValues.length === 0 : selectedValues.includes(option.value);
+}
+
 export default function CustomSelect({
   value, onChange, options, placeholder, dropUp = false, className = 'custom-input',
   wrapperWidth = '100%', ariaLabel, allowClear = true, disabled = false, searchLabel,
@@ -14,29 +37,24 @@ export default function CustomSelect({
   const searchRef = useRef(null);
   const popupId = useId();
 
-  const selectedValues = multiple
-    ? (Array.isArray(value) ? value : (value ? [value] : []))
-    : [];
+  const selectedValues = resolveSelectedValues(multiple, value);
   const selectedList = multiple
     ? options.filter(option => selectedValues.includes(option.value))
     : [];
   const selected = multiple ? null : options.find(option => option.value === value);
 
   const hasSelection = multiple ? selectedList.length > 0 : Boolean(selected);
-  const triggerLabel = multiple
-    ? (selectedList.length === 0
-      ? placeholder
-      : selectedList.length === 1
-        ? selectedList[0].label
-        : `${selectedList[0].label} +${selectedList.length - 1}`)
-    : (selected?.label ?? placeholder);
-  const triggerTitle = multiple
-    ? (selectedList.length > 0 ? selectedList.map(option => option.label).join(', ') : undefined)
-    : selected?.title;
+  const triggerLabel = formatTriggerLabel(multiple, selectedList, selected, placeholder);
+  const triggerTitle = formatTriggerTitle(multiple, selectedList, selected);
 
   const term = normalizeSearch(query.trim());
   const matches = term ? options.filter(option => normalizeSearch(option.label).includes(term)) : options;
   const choices = allowClear && !term ? [{ value: '', label: placeholder, isClear: true }, ...matches] : matches;
+
+  const close = () => {
+    setIsOpen(false);
+    triggerRef.current?.focus();
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -44,14 +62,20 @@ export default function CustomSelect({
     const closeOutside = event => {
       if (!containerRef.current?.contains(event.target)) setIsOpen(false);
     };
+    const handleKey = event => {
+      if (event.key === 'Escape' && containerRef.current?.contains(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    };
     document.addEventListener('pointerdown', closeOutside);
-    return () => document.removeEventListener('pointerdown', closeOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
   }, [isOpen]);
-
-  const close = () => {
-    setIsOpen(false);
-    triggerRef.current?.focus();
-  };
 
   const select = option => {
     if (multiple) {
@@ -74,13 +98,6 @@ export default function CustomSelect({
       style={{ width: wrapperWidth }}
       onBlur={event => {
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setIsOpen(false);
-      }}
-      onKeyDown={event => {
-        if (isOpen && event.key === 'Escape') {
-          event.preventDefault();
-          event.stopPropagation();
-          close();
-        }
       }}>
       <button ref={triggerRef} type="button"
         className={`${className} custom-select-trigger${hasSelection ? ' has-selection' : ''}`}
@@ -100,22 +117,27 @@ export default function CustomSelect({
                 if (term && matches.length === 1) select(matches[0]);
               }} />
           </div>}
-          {!choices.length && <p className="custom-select-empty" role="status">Nenhum resultado encontrado.</p>}
+          {!choices.length && <output className="custom-select-empty">Nenhum resultado encontrado.</output>}
           {choices.map(option => {
-            const isSelected = multiple
-              ? (option.isClear ? selectedValues.length === 0 : selectedValues.includes(option.value))
-              : option.value === value;
+            const isSelected = isOptionSelected(option, multiple, selectedValues, value);
+            const isCheckbox = multiple && !option.isClear;
+            if (isCheckbox) {
+              return (
+                <label key={option.value}
+                  title={option.title ?? option.detail}
+                  className={`custom-picker-option custom-picker-option-multi${isSelected ? ' active' : ''}`}>
+                  <input type="checkbox" checked={isSelected} aria-label={option.detail}
+                    onChange={() => select(option)} />
+                  <span className="custom-select-option-label">{option.label}</span>
+                </label>
+              );
+            }
             return (
               <button key={option.isClear ? '__clear__' : option.value} type="button"
-                role={multiple && !option.isClear ? 'checkbox' : undefined}
-                aria-checked={multiple && !option.isClear ? isSelected : undefined}
-                aria-pressed={!multiple || option.isClear ? isSelected : undefined}
+                aria-pressed={isSelected}
                 aria-label={option.detail} title={option.title ?? option.detail}
-                className={`custom-picker-option${multiple && !option.isClear ? ' custom-picker-option-multi' : ''}${option.isClear && multiple ? ' custom-picker-option-clear' : ''}${isSelected ? ' active' : ''}`}
+                className={`custom-picker-option${option.isClear && multiple ? ' custom-picker-option-clear' : ''}${isSelected ? ' active' : ''}`}
                 onClick={() => select(option)}>
-                {multiple && !option.isClear && (
-                  <span className={`custom-select-checkbox${isSelected ? ' checked' : ''}`} aria-hidden="true" />
-                )}
                 <span className="custom-select-option-label">{option.label}</span>
               </button>
             );

@@ -28,7 +28,7 @@ createRoot(document.getElementById('root')).render(
   <BrowserRouter>
     <AuthProvider>
       <SemesterPlansProvider>
-        <Suspense fallback={<div className="management-state" role="status">Carregando página…</div>}><Routes>
+        <Suspense fallback={<output className="management-state">Carregando página…</output>}><Routes>
           <Route path="/" element={<><SearchMetadata /><App /></>} />
           <Route path={AUTH_RETURN_PATH} element={<AuthReturnPage />} />
           <Route path="/eventos" element={<><SearchMetadata /><SecondPage /></>} />

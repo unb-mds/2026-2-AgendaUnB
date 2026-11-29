@@ -83,7 +83,7 @@ export default function ProfileMenu({ user, profile, avatar, signOut }) {
         {avatar ? <img src={avatar} referrerPolicy="no-referrer" alt="" /> : initial}
       </button>
       {open && (
-        <section id={panelId} className="profile-popover" role="dialog" aria-label="Perfil e sessão">
+        <dialog open id={panelId} className="profile-popover" aria-label="Perfil e sessão">
           <div className="profile-popover-header">
             <div className="profile-popover-avatar" aria-hidden="true">
               {avatar ? <img src={avatar} referrerPolicy="no-referrer" alt="" /> : initial}
@@ -119,7 +119,7 @@ export default function ProfileMenu({ user, profile, avatar, signOut }) {
               <span>{signingOut ? 'Saindo…' : 'Sair da conta'}</span>
             </button>
           </div>
-        </section>
+        </dialog>
       )}
     </div>
   );

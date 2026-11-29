@@ -53,20 +53,26 @@ def as_backend(conn):
     conn.execute(text('reset role'))
 
 
+def _execute_in_savepoint(conn, sql, params):
+    stmt = text(sql)
+    with conn.begin_nested():
+        conn.execute(stmt, params)
+
+
 def refused(conn, sqlstate, sql, params=None):
     """A chamada falha com o código que a API traduz para o status HTTP."""
+    bound = params or {}
     with conn.begin_nested():
         with pytest.raises(DBAPIError) as error:
-            with conn.begin_nested():
-                conn.execute(text(sql), params or {})
+            _execute_in_savepoint(conn, sql, bound)
     assert error.value.orig.sqlstate == sqlstate, str(error.value.orig)
 
 
 def denied(conn, sql, params=None):
+    bound = params or {}
     with conn.begin_nested():
         with pytest.raises(DBAPIError):
-            with conn.begin_nested():
-                conn.execute(text(sql), params or {})
+            _execute_in_savepoint(conn, sql, bound)
 
 
 def scalar(conn, sql, params=None):
@@ -144,13 +150,16 @@ def test_two_followers_import_into_independent_agendas(database):
             version_id,
             [{'candidato_id': candidates[0], 'tipo': f'tipo de {name}'}],
         )
-        assert result['repetida'] is False and result['itens'][0]['resultado'] == 'criado'
+        assert result['repetida'] is False
+        assert result['itens'][0]['resultado'] == 'criado'
     assert scalar(conn, EVENTS, {'u': users['bruno']}) == scalar(conn, EVENTS, {'u': users['carla']}) == 1
 
     event = row(conn, """select titulo, origem_avaliacao_id, origem_versao_id, origem_pagina, origem_trecho
         from public.eventos_pessoais where user_id=:u""", {'u': users['bruno']})
-    assert event['titulo'] == 'Prova 1' and str(event['origem_avaliacao_id']) == candidates[0]
-    assert str(event['origem_versao_id']) == version_id and event['origem_pagina'] == 2
+    assert event['titulo'] == 'Prova 1'
+    assert str(event['origem_avaliacao_id']) == candidates[0]
+    assert str(event['origem_versao_id']) == version_id
+    assert event['origem_pagina'] == 2
     # a decisão de quem importa não altera o candidato compartilhado
     assert scalar(conn, 'select status from public.avaliacoes where id=:c', {'c': candidates[0]}) == 'pendente'
     for name in ('bruno', 'carla'):
@@ -219,7 +228,8 @@ def test_retry_with_the_same_key_never_duplicates_or_restores(database):
 
     first = confirm(conn, users['ana'], 'chave-acao-0001', version_id, items)
     retry = confirm(conn, users['ana'], 'chave-acao-0001', version_id, items)
-    assert retry['repetida'] is True and retry['operacao_id'] == first['operacao_id']
+    assert retry['repetida'] is True
+    assert retry['operacao_id'] == first['operacao_id']
     assert retry['itens'][0]['evento_id'] == first['itens'][0]['evento_id']
     assert scalar(conn, EVENTS, {'u': users['ana']}) == 1
     assert scalar(conn, 'select status from public.avaliacoes where id=:c', {'c': candidates[0]}) == 'confirmado'
@@ -241,7 +251,8 @@ def test_retry_with_the_same_key_never_duplicates_or_restores(database):
 
     # "Adicionar novamente": chave nova recria, e o histórico anterior permanece
     again = confirm(conn, users['ana'], 'chave-acao-0003', version_id, items)
-    assert again['itens'][0]['resultado'] == 'criado' and scalar(conn, EVENTS, {'u': users['ana']}) == 1
+    assert again['itens'][0]['resultado'] == 'criado'
+    assert scalar(conn, EVENTS, {'u': users['ana']}) == 1
     assert scalar(conn, 'select count(*) from public.operacoes_importacao where user_id=:u', {'u': users['ana']}) == 3
 
 
@@ -264,7 +275,8 @@ def test_new_key_can_revise_an_existing_event(database):
     assert event['titulo'] == 'Prova 1 revisada'
     assert str(event['data_hora']).startswith('2027-04-12 15:00:00')
     assert str(event['origem_avaliacao_id']) == candidates[0]
-    assert event['origem_pagina'] == 2 and event['origem_trecho'] == 'trecho do plano'
+    assert event['origem_pagina'] == 2
+    assert event['origem_trecho'] == 'trecho do plano'
     assert scalar(conn, "select tipo from public.avaliacoes where id=:c", {'c': candidates[0]}) == 'avaliação escrita'
 
 
@@ -300,7 +312,8 @@ def test_invalid_selection_writes_nothing(database):
     assert [item['resultado'] for item in fixed['itens']] == ['criado', 'criado']
     all_day = row(conn, """select dia_inteiro, data_inicio_civil, data_fim_civil from public.eventos_pessoais
         where user_id=:u and origem_avaliacao_id=:c""", {'u': users['ana'], 'c': candidates[1]})
-    assert all_day['dia_inteiro'] and (str(all_day['data_inicio_civil']), str(all_day['data_fim_civil'])) == ('2027-05-08', '2027-05-09')
+    assert all_day['dia_inteiro']
+    assert (str(all_day['data_inicio_civil']), str(all_day['data_fim_civil'])) == ('2027-05-08', '2027-05-09')
 
 
 def test_discarded_and_unfinished_plans_are_refused(database):
@@ -373,4 +386,5 @@ def test_item_to_operation_link_is_checked_at_commit(database):
     deferrable, deferred = conn.execute(text("""
         select condeferrable, condeferred from pg_constraint
         where conname = 'itens_importacao_operacao_id_fkey'""")).one()
-    assert deferrable and deferred
+    assert deferrable
+    assert deferred

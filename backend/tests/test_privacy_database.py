@@ -17,10 +17,14 @@ from syllabus_samples import approved_source
 from test_security_database import as_backend, assume, database, denied, scalar
 
 
+def _run_in_savepoint(conn, operation) -> None:
+    with conn.begin_nested():
+        operation()
+
+
 def _reject(conn, operation, sqlstate: str) -> None:
     with pytest.raises(DBAPIError) as caught:
-        with conn.begin_nested():
-            operation()
+        _run_in_savepoint(conn, operation)
     assert caught.value.orig.sqlstate == sqlstate
 
 
@@ -137,7 +141,9 @@ def test_original_pdf_is_discarded_and_the_plan_remains(database):
         ),
         {"p": done_plan},
     ).one()
-    assert row[0] is None and row[1] is None and row[2] is not None
+    assert row[0] is None
+    assert row[1] is None
+    assert row[2] is not None
 
     # Limpar fonte sem texto_preparado nem arquivo_descartado_em viola check constraint (23514).
     _reject(
@@ -474,7 +480,8 @@ def test_worker_completion_after_account_deletion_on_postgres():
         )
         worker = SyllabusWorker(Session, None, None, cfg)
         lease = worker.claim()
-        assert lease is not None and str(lease.id) == plan_id
+        assert lease is not None
+        assert str(lease.id) == plan_id
 
         with engine.begin() as conn:
             exclusao_id = conn.execute(

@@ -18,7 +18,7 @@ from sqlalchemy import or_, select, update
 from src.database.connection import SessionLocal
 from src.database.models import AssessmentCandidate, ClassOffering, Syllabus, SyllabusVersion
 from src.modules.syllabus.extraction import CandidateData, ExtractionResult, VERSION
-from src.modules.syllabus.gemini import GeminiProvider
+from src.modules.syllabus.fallback_provider import build_syllabus_provider
 from src.modules.syllabus.processing_config import ERROR_MESSAGES, ProcessingConfig, ProcessingError
 from src.modules.syllabus.processing_task import DocumentResult, run_in_worker
 from src.modules.syllabus.privacy import privacy_checks
@@ -104,7 +104,38 @@ class SyllabusWorker:
         self.clock = clock
         self._last_provider_call_at: float | None = None
 
-    def _find_cached_extraction(self, lease: Lease, pages: list[dict]) -> tuple[DocumentResult, str] | None:
+    def _load_cached_candidates(self, db, source: Syllabus) -> list[CandidateData] | None:
+        rows = db.scalars(
+            select(AssessmentCandidate)
+            .where(
+                AssessmentCandidate.plano_id == source.id,
+                AssessmentCandidate.version_id == source.approved_version_id,
+            )
+            .order_by(AssessmentCandidate.ordem.asc(), AssessmentCandidate.id.asc())
+        ).all()
+        if len(rows) != source.extracted_events_count:
+            return None
+        candidates: list[CandidateData] = []
+        try:
+            for row in rows:
+                if row.kind not in ("prova", "trabalho"):
+                    return None
+                candidates.append(
+                    CandidateData(
+                        titulo=row.title,
+                        tipo=row.kind,
+                        data_sugerida=row.data_sugerida.isoformat() if row.data_sugerida else None,
+                        hora_sugerida=row.hora_sugerida.strftime("%H:%M") if row.hora_sugerida else None,
+                        campos_ambiguos=list(row.campos_ambiguos or []),
+                        pagina_origem=row.source_page,
+                        trecho_origem=row.source_excerpt or row.title,
+                    )
+                )
+        except ValidationError:
+            return None
+        return candidates
+
+    def _find_cached_extraction(self, lease: Lease, pages: list[dict]) -> tuple[DocumentResult, str, str] | None:
         """Reaproveita candidatos validados de snapshot idêntico (mesmo SHA-256 canônico)."""
         if not lease.approved_hash:
             return None
@@ -118,7 +149,7 @@ class SyllabusWorker:
                     Syllabus.ano == lease.year,
                     Syllabus.disciplina == lease.subject_name,
                     Syllabus.versao_processamento == VERSION,
-                    Syllabus.provedor_ia == "google",
+                    Syllabus.provedor_ia.in_(("google", "groq", "openrouter", "mistral")),
                     Syllabus.approved_version_id.is_not(None),
                     Syllabus.processado_em >= _CACHE_CUTOFF,
                 )
@@ -127,43 +158,21 @@ class SyllabusWorker:
             )
             if source is None or not source.approved_pages or source.approved_pages != pages:
                 return None
-            source_schedule = None
-            if source.offering_id is not None:
-                source_offering = db.get(ClassOffering, source.offering_id)
-                source_schedule = source_offering.schedule if source_offering is not None else None
+            source_offering = db.get(ClassOffering, source.offering_id) if source.offering_id is not None else None
+            source_schedule = source_offering.schedule if source_offering is not None else None
             if (source_schedule or None) != (lease.schedule or None):
                 return None
-            rows = db.scalars(
-                select(AssessmentCandidate)
-                .where(
-                    AssessmentCandidate.plano_id == source.id,
-                    AssessmentCandidate.version_id == source.approved_version_id,
-                )
-                .order_by(AssessmentCandidate.ordem.asc(), AssessmentCandidate.id.asc())
-            ).all()
-            if len(rows) != source.extracted_events_count:
-                return None
-            candidates: list[CandidateData] = []
-            try:
-                for row in rows:
-                    if row.kind not in ("prova", "trabalho"):
-                        return None
-                    candidates.append(
-                        CandidateData(
-                            titulo=row.title,
-                            tipo=row.kind,
-                            data_sugerida=row.data_sugerida.isoformat() if row.data_sugerida else None,
-                            hora_sugerida=row.hora_sugerida.strftime("%H:%M") if row.hora_sugerida else None,
-                            campos_ambiguos=list(row.campos_ambiguos or []),
-                            pagina_origem=row.source_page,
-                            trecho_origem=row.source_excerpt or row.title,
-                        )
-                    )
-            except ValidationError:
+            candidates = self._load_cached_candidates(db, source)
+            if candidates is None:
                 return None
             page_count = len(pages) if pages[0]["pagina"] is not None else None
+            provider_name = source.provedor_ia or "google"
             model_name = source.modelo_ia or self.config.model
-            return DocumentResult(page_count, ExtractionResult(candidates)), model_name
+            return (
+                DocumentResult(page_count, ExtractionResult(candidates), provider_name, model_name),
+                provider_name,
+                model_name,
+            )
 
     def claim(self) -> Lease | None:
         now = utcnow()
@@ -189,15 +198,30 @@ class SyllabusWorker:
             condition = (Syllabus.id == job.id, Syllabus.execucao_atual == job.execucao_atual,
                          Syllabus.status == job.status, Syllabus.processing_token == job.processing_token)
             if exhausted:
-                values = dict(status="falha", erro_codigo="falha_ia", error_message=ERROR_MESSAGES["falha_ia"],
-                              processado_em=now, processing_token=None, next_attempt_at=None)
+                values = {
+                    "status": "falha",
+                    "erro_codigo": "falha_ia",
+                    "error_message": ERROR_MESSAGES["falha_ia"],
+                    "processado_em": now,
+                    "processing_token": None,
+                    "next_attempt_at": None,
+                }
             else:
-                values = dict(status="processando", execucao_atual=attempt, processing_token=token,
-                              processamento_iniciado_em=now, processado_em=None, erro_codigo=None,
-                              error_message=None, next_attempt_at=None, provedor_ia="google",
-                              modelo_ia=self.config.model, versao_processamento=VERSION,
-                              approved_version_id=version.id,
-                              cost_reserved_usd=job.cost_reserved_usd + self.config.attempt_reservation)
+                values = {
+                    "status": "processando",
+                    "execucao_atual": attempt,
+                    "processing_token": token,
+                    "processamento_iniciado_em": now,
+                    "processado_em": None,
+                    "erro_codigo": None,
+                    "error_message": None,
+                    "next_attempt_at": None,
+                    "provedor_ia": "google",
+                    "modelo_ia": self.config.model,
+                    "versao_processamento": VERSION,
+                    "approved_version_id": version.id,
+                    "cost_reserved_usd": job.cost_reserved_usd + self.config.attempt_reservation,
+                }
             offering = db.get(ClassOffering, job.offering_id) if job.offering_id else None
             schedule = offering.schedule if offering is not None else None
             lease = Lease(job.id, token, attempt, job.user_id, job.file_path, job.queued_at or job.created_at, terminal=exhausted,
@@ -236,6 +260,78 @@ class SyllabusWorker:
         logger.info("syllabus_attempt execution=%d code=%s reason=%s retry=%s duration_ms=%d total_duration_ms=%d over_target=%s",
                     lease.execution, error.code, error.reason or "none", retry, duration_ms, total, total >= 20000)
 
+    def _pace_before_provider(self) -> None:
+        if self.pace and self.config.min_interval_seconds > 0 and self._last_provider_call_at is not None:
+            wait = self.config.min_interval_seconds - (self.clock() - self._last_provider_call_at)
+            if wait > 0:
+                self.sleep(wait)
+        self._last_provider_call_at = self.clock()
+
+    def _persist_completion(
+        self, lease: Lease, document: DocumentResult, provider_name: str, model_name: str,
+        duration: int, *, from_cache: bool,
+    ) -> bool:
+        result = document.extraction
+        with self.sessions() as db:
+            version = db.scalar(select(SyllabusVersion).where(
+                SyllabusVersion.id == lease.version_id,
+                SyllabusVersion.syllabus_id == lease.id,
+                SyllabusVersion.visibility == "privada",
+            ).with_for_update())
+            if version is None:
+                raise ProcessingError("erro_interno")
+            active_job = db.scalar(select(Syllabus).where(
+                Syllabus.id == lease.id, Syllabus.status == "processando", Syllabus.processing_token == lease.token,
+            ).with_for_update())
+            if active_job is None:
+                db.rollback()  # Um worker com lease mais novo já assumiu.
+                return False
+            values = {
+                "status": "concluido",
+                "processing_token": None,
+                "processado_em": utcnow(),
+                "paginas": document.page_count,
+                "extracted_events_count": len(result.candidates),
+                "processing_duration_ms": duration,
+                "modelo_ia": model_name,
+                "provedor_ia": provider_name,
+            }
+            if from_cache or provider_name != "google":
+                values["cost_reserved_usd"] = max(
+                    Decimal("0"), active_job.cost_reserved_usd - self.config.attempt_reservation
+                )
+            changed = db.execute(update(Syllabus).where(
+                Syllabus.id == lease.id, Syllabus.status == "processando", Syllabus.processing_token == lease.token,
+            ).values(**values), execution_options={"synchronize_session": False}).rowcount
+            if changed != 1:
+                db.rollback()  # Um worker com lease mais novo já assumiu.
+                return False
+            for order, candidate in enumerate(result.candidates):
+                db.add(AssessmentCandidate(
+                    plano_id=lease.id, version_id=lease.version_id, execucao=lease.execution, ordem=order,
+                    **candidate.model_dump(), provedor_ia=provider_name, modelo_ia=model_name,
+                    versao_processamento=VERSION, status="pendente", ambiguous=bool(candidate.campos_ambiguos),
+                ))
+            db.commit()  # Candidatos + estado final são uma única transação.
+        return True
+
+    def _resolve_extraction_document(self, lease, pages):
+        cached = self._find_cached_extraction(lease, pages)
+        if cached is not None:
+            document, provider_name, model_name = cached
+            return document, provider_name, model_name, True
+        self._pace_before_provider()
+        run_config = replace(
+            self.config,
+            reference_year=lease.year or self.config.reference_year,
+            reference_subject=lease.subject_name,
+            reference_schedule=lease.schedule or self.config.reference_schedule,
+        )
+        document = self.runner(pages, None, self.provider, run_config)
+        provider_name = document.provider_name or "google"
+        model_name = document.model_name or self.config.model
+        return document, provider_name, model_name, False
+
     def run_once(self) -> bool:
         lease = self.claim()
         if lease is None:
@@ -251,70 +347,16 @@ class SyllabusWorker:
                 raise ProcessingError("pdf_invalido")
             if contains_personal_data(pages):
                 raise ProcessingError("texto_com_dados_pessoais")
-            cached = self._find_cached_extraction(lease, pages)
-            from_cache = cached is not None
-            if cached is not None:
-                document, model_name = cached
-            else:
-                if self.pace and self.config.min_interval_seconds > 0 and self._last_provider_call_at is not None:
-                    wait = self.config.min_interval_seconds - (self.clock() - self._last_provider_call_at)
-                    if wait > 0:
-                        self.sleep(wait)
-                self._last_provider_call_at = self.clock()
-                run_config = replace(
-                    self.config,
-                    reference_year=lease.year or self.config.reference_year,
-                    reference_subject=lease.subject_name,
-                    reference_schedule=lease.schedule or self.config.reference_schedule,
-                )
-                document = self.runner(pages, None, self.provider, run_config)
-                model_name = self.config.model
+            document, provider_name, model_name, from_cache = self._resolve_extraction_document(lease, pages)
+            duration = round((time.monotonic() - started) * 1000)
+            if not self._persist_completion(lease, document, provider_name, model_name, duration, from_cache=from_cache):
+                return True
             result = document.extraction
-            with self.sessions() as db:
-                duration = round((time.monotonic() - started) * 1000)
-                version = db.scalar(select(SyllabusVersion).where(
-                    SyllabusVersion.id == lease.version_id,
-                    SyllabusVersion.syllabus_id == lease.id,
-                    SyllabusVersion.visibility == "privada",
-                ).with_for_update())
-                if version is None:
-                    raise ProcessingError("erro_interno")
-                active_job = db.scalar(select(Syllabus).where(
-                    Syllabus.id == lease.id, Syllabus.status == "processando", Syllabus.processing_token == lease.token,
-                ).with_for_update())
-                if active_job is None:
-                    db.rollback()  # Um worker com lease mais novo já assumiu.
-                    return True
-                values = dict(
-                    status="concluido",
-                    processing_token=None,
-                    processado_em=utcnow(),
-                    paginas=document.page_count,
-                    extracted_events_count=len(result.candidates),
-                    processing_duration_ms=duration,
-                    modelo_ia=model_name,
-                )
-                if from_cache:
-                    values["cost_reserved_usd"] = max(
-                        Decimal("0"), active_job.cost_reserved_usd - self.config.attempt_reservation
-                    )
-                changed = db.execute(update(Syllabus).where(
-                    Syllabus.id == lease.id, Syllabus.status == "processando", Syllabus.processing_token == lease.token,
-                ).values(**values), execution_options={"synchronize_session": False}).rowcount
-                if changed != 1:
-                    db.rollback()  # Um worker com lease mais novo já assumiu.
-                    return True
-                for order, candidate in enumerate(result.candidates):
-                    db.add(AssessmentCandidate(
-                        plano_id=lease.id, version_id=lease.version_id, execucao=lease.execution, ordem=order,
-                        **candidate.model_dump(), provedor_ia="google", modelo_ia=model_name,
-                        versao_processamento=VERSION, status="pendente", ambiguous=bool(candidate.campos_ambiguos),
-                    ))
-                db.commit()  # Candidatos + estado final são uma única transação.
             total = elapsed_ms(lease.created_at, utcnow())
             event_name = "syllabus_completed_cached" if from_cache else "syllabus_completed"
-            logger.info("%s candidates=%d unsupported_dates=%d duration_ms=%d total_duration_ms=%d over_target=%s",
-                        event_name, len(result.candidates), result.unsupported_dates, duration, total, total >= 20000)
+            logger.info("%s provider=%s model=%s fallback_used=%s primary_error_reason=%s candidates=%d unsupported_dates=%d duration_ms=%d total_duration_ms=%d over_target=%s",
+                        event_name, provider_name, model_name, document.fallback_used, document.primary_error_reason or "none",
+                        len(result.candidates), result.unsupported_dates, duration, total, total >= 20000)
         except ProcessingError as error:
             self.fail(lease, error, round((time.monotonic() - started) * 1000))
         except Exception:
@@ -367,14 +409,7 @@ def drain_queue(worker: SyllabusWorker, *, max_items: int, max_retry_wait_second
     return processed
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Worker privado de planos de ensino")
-    parser.add_argument("--once", action="store_true", help="Processa no máximo um item e sai")
-    parser.add_argument("--drain", action="store_true", help="Processa itens prontos até esvaziar a fila")
-    parser.add_argument("--max-items", type=int, default=25, help="Limite de itens processados no modo --drain")
-    args = parser.parse_args()
-    if args.max_items < 1 or args.max_items > 100:
-        parser.exit(2, "Informe --max-items entre 1 e 100.\n")
+def _build_worker_from_env(parser: argparse.ArgumentParser) -> SyllabusWorker:
     if os.getenv("SYLLABUS_WORKER_ENABLED", "false").lower() != "true":
         parser.exit(2, "Worker desativado. Consulte docs/processamento-planos.md.\n")
     if os.getenv("SYLLABUS_PRIVACY_READY", "false").lower() != "true":
@@ -392,20 +427,32 @@ def main():
         parser.exit(2, "Pré-requisitos de privacidade ausentes: " + ", ".join(missing) + ".\n")
     if not config.provider_terms_ready:
         parser.exit(2, "Gemini aguarda validação de termos e elegibilidade S7-B02.\n")
-    worker = SyllabusWorker(SessionLocal, None, GeminiProvider(config), config, pace=True)
+    provider = build_syllabus_provider(config)
+    return SyllabusWorker(SessionLocal, None, provider, config, pace=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Worker privado de planos de ensino")
+    parser.add_argument("--once", action="store_true", help="Processa no máximo um item e sai")
+    parser.add_argument("--drain", action="store_true", help="Processa itens prontos até esvaziar a fila")
+    parser.add_argument("--max-items", type=int, default=25, help="Limite de itens processados no modo --drain")
+    args = parser.parse_args()
+    if args.max_items < 1 or args.max_items > 100:
+        parser.exit(2, "Informe --max-items entre 1 e 100.\n")
+    worker = _build_worker_from_env(parser)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     try:
         if args.drain:
             drain_queue(worker, max_items=args.max_items)
-        else:
-            while True:
-                worked = worker.run_once()
-                if args.once:
-                    break
-                if not worked:
-                    time.sleep(1)
+            return
+        while True:
+            worked = worker.run_once()
+            if args.once:
+                break
+            if not worked:
+                time.sleep(1)
     except KeyboardInterrupt:
         pass  # Lease expira; outra execução recupera o item com orçamento preservado.
 

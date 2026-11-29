@@ -73,53 +73,40 @@ def privacy_checks(connection) -> dict[str, bool]:
     return {name: bool(value) for name, value in result.items()}
 
 
-def check_local_syllabus_readiness(
-    connection, env: Mapping[str, str] | None = None
-) -> tuple[int, list[str]]:
-    """Valida políticas RLS e parâmetros locais da extração de planos sem expor segredos."""
-    env = os.environ if env is None else env
-    worker_enabled = env.get("SYLLABUS_WORKER_ENABLED", "false").lower() == "true"
-    privacy_ready = env.get("SYLLABUS_PRIVACY_READY", "false").lower() == "true"
-    terms_ready = env.get("SYLLABUS_PROVIDER_TERMS_READY", "false").lower() == "true"
-    has_api_key = bool(env.get("GEMINI_API_KEY", "").strip().strip('"').strip("'"))
+def _build_local_processing_config(env: Mapping[str, str], terms_ready: bool) -> ProcessingConfig:
+    model = env.get("GEMINI_MODEL", ProcessingConfig.model).strip()
+    if model != ProcessingConfig.model and not all(
+        env.get(name)
+        for name in ("GEMINI_INPUT_USD_PER_MILLION", "GEMINI_OUTPUT_USD_PER_MILLION")
+    ):
+        raise ValueError("Ao alterar GEMINI_MODEL, configure os dois preços por milhão de tokens.")
+    return ProcessingConfig(
+        model=model,
+        api_key=env.get("GEMINI_API_KEY", "").strip().strip('"').strip("'"),
+        provider_terms_ready=terms_ready,
+        fallback_provider=env.get("SYLLABUS_FALLBACK_PROVIDER", "").strip().lower(),
+        fallback_api_key=env.get("SYLLABUS_FALLBACK_API_KEY", "").strip().strip('"').strip("'"),
+        fallback_model=env.get("SYLLABUS_FALLBACK_MODEL", "").strip(),
+        fallback_timeout_seconds=float(env.get("SYLLABUS_FALLBACK_TIMEOUT_SECONDS", "8")),
+        timeout_seconds=float(env.get("SYLLABUS_AI_TIMEOUT_SECONDS", "12")),
+        attempt_timeout_seconds=float(env.get("SYLLABUS_ATTEMPT_TIMEOUT_SECONDS", "18")),
+        max_attempts=int(env.get("SYLLABUS_MAX_ATTEMPTS", "2")),
+        rate_limit_delay_seconds=int(env.get("SYLLABUS_RATE_LIMIT_DELAY_SECONDS", "65")),
+        min_interval_seconds=float(env.get("SYLLABUS_MIN_INTERVAL_SECONDS", "4.0")),
+        max_file_cost_usd=Decimal(env.get("SYLLABUS_MAX_FILE_COST_USD", "0.06")),
+        input_usd_per_million=Decimal(env.get("GEMINI_INPUT_USD_PER_MILLION", "0.30")),
+        output_usd_per_million=Decimal(env.get("GEMINI_OUTPUT_USD_PER_MILLION", "2.50")),
+    )
 
-    checks = privacy_checks(connection)
-    if checks.get("postgresql") is False:
-        if worker_enabled:
-            return 1, ["O worker de planos exige PostgreSQL com migrações e políticas RLS aplicadas."]
-        return 0, ["[INFO] Banco não-PostgreSQL configurado; verificação de políticas RLS ignorada."]
 
-    missing = [name for name, passed in checks.items() if not passed]
-    if missing:
-        return 1, [
-            f"Pré-requisitos de privacidade de planos ausentes: {', '.join(missing)}.",
-            "Revise as migrações pendentes. No ambiente local, execute make db-migrate.",
-        ]
-
-    try:
-        model = env.get("GEMINI_MODEL", ProcessingConfig.model).strip()
-        if model != ProcessingConfig.model and not all(
-            env.get(name)
-            for name in ("GEMINI_INPUT_USD_PER_MILLION", "GEMINI_OUTPUT_USD_PER_MILLION")
-        ):
-            raise ValueError("Ao alterar GEMINI_MODEL, configure os dois preços por milhão de tokens.")
-        config = ProcessingConfig(
-            model=model,
-            api_key=env.get("GEMINI_API_KEY", "").strip().strip('"').strip("'"),
-            provider_terms_ready=terms_ready,
-            timeout_seconds=float(env.get("SYLLABUS_AI_TIMEOUT_SECONDS", "12")),
-            attempt_timeout_seconds=float(env.get("SYLLABUS_ATTEMPT_TIMEOUT_SECONDS", "18")),
-            max_attempts=int(env.get("SYLLABUS_MAX_ATTEMPTS", "2")),
-            rate_limit_delay_seconds=int(env.get("SYLLABUS_RATE_LIMIT_DELAY_SECONDS", "65")),
-            min_interval_seconds=float(env.get("SYLLABUS_MIN_INTERVAL_SECONDS", "4.0")),
-            max_file_cost_usd=Decimal(env.get("SYLLABUS_MAX_FILE_COST_USD", "0.06")),
-            input_usd_per_million=Decimal(env.get("GEMINI_INPUT_USD_PER_MILLION", "0.30")),
-            output_usd_per_million=Decimal(env.get("GEMINI_OUTPUT_USD_PER_MILLION", "2.50")),
-        )
-    except (ValueError, ArithmeticError) as exc:
-        return 1, [f"Configuração de processamento de planos inválida: {exc}"]
-
-    messages = ["Políticas de privacidade e RLS de planos compatíveis."]
+def _append_worker_readiness_messages(
+    messages: list[str],
+    config: ProcessingConfig,
+    flags: tuple[bool, bool, bool],
+    keys: tuple[bool, bool],
+) -> None:
+    worker_enabled, privacy_ready, terms_ready = flags
+    has_api_key, has_fallback_key = keys
     if worker_enabled and privacy_ready and terms_ready and has_api_key:
         messages.append(f"[OK] Extração de planos com Gemini pronta (modelo: {config.model}).")
     elif has_api_key:
@@ -141,6 +128,53 @@ def check_local_syllabus_readiness(
         )
     else:
         messages.append("[INFO] Worker Gemini desativado no .env (modo manual/sem chave).")
+
+    if not config.fallback_provider:
+        return
+    if worker_enabled and privacy_ready and terms_ready and has_api_key and has_fallback_key:
+        messages.append(f"[OK] Fallback explícito habilitado (provedor: {config.fallback_provider}, modelo: {config.fallback_model}).")
+    elif not has_fallback_key:
+        messages.append(f"[INFO] {config.fallback_provider} configurado, mas sem SYLLABUS_FALLBACK_API_KEY; fallback inativo.")
+    else:
+        messages.append(f"[AVISO] Fallback {config.fallback_provider} aguarda as flags e a chave Gemini do worker.")
+
+
+def check_local_syllabus_readiness(
+    connection, env: Mapping[str, str] | None = None
+) -> tuple[int, list[str]]:
+    """Valida políticas RLS e parâmetros locais da extração de planos sem expor segredos."""
+    env = os.environ if env is None else env
+    worker_enabled = env.get("SYLLABUS_WORKER_ENABLED", "false").lower() == "true"
+    privacy_ready = env.get("SYLLABUS_PRIVACY_READY", "false").lower() == "true"
+    terms_ready = env.get("SYLLABUS_PROVIDER_TERMS_READY", "false").lower() == "true"
+    has_api_key = bool(env.get("GEMINI_API_KEY", "").strip().strip('"').strip("'"))
+    has_fallback_key = bool(env.get("SYLLABUS_FALLBACK_API_KEY", "").strip().strip('"').strip("'"))
+
+    checks = privacy_checks(connection)
+    if checks.get("postgresql") is False:
+        if worker_enabled:
+            return 1, ["O worker de planos exige PostgreSQL com migrações e políticas RLS aplicadas."]
+        return 0, ["[INFO] Banco não-PostgreSQL configurado; verificação de políticas RLS ignorada."]
+
+    missing = [name for name, passed in checks.items() if not passed]
+    if missing:
+        return 1, [
+            f"Pré-requisitos de privacidade de planos ausentes: {', '.join(missing)}.",
+            "Revise as migrações pendentes. No ambiente local, execute make db-migrate.",
+        ]
+
+    try:
+        config = _build_local_processing_config(env, terms_ready)
+    except (ValueError, ArithmeticError) as exc:
+        return 1, [f"Configuração de processamento de planos inválida: {exc}"]
+
+    messages = ["Políticas de privacidade e RLS de planos compatíveis."]
+    _append_worker_readiness_messages(
+        messages,
+        config,
+        (worker_enabled, privacy_ready, terms_ready),
+        (has_api_key, has_fallback_key),
+    )
     return 0, messages
 
 

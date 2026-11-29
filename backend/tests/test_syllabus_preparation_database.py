@@ -52,5 +52,6 @@ def test_concurrent_authorization_is_idempotent(committed_plan):
     assert revisions == [1,1]
     with sessions() as db:
         record=db.get(Syllabus,sid)
-        assert record.text_revision == 1 and record.execucao_atual == 0
+        assert record.text_revision == 1
+        assert record.execucao_atual == 0
         assert record.approved_pages == pages

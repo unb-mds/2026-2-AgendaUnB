@@ -37,19 +37,20 @@ export default function NavBar({ pageType = 'home', isDark, toggleTheme, onLogin
     <button ref={menuButton} type="button" className="manage-icon-button nav-menu-toggle" aria-label={menuOpen ? 'Fechar menu' : 'Abrir menu'} aria-expanded={menuOpen} aria-controls="main-nav-links" onClick={() => setMenuOpen(v => !v)}>
       <span className="material-symbols-outlined" aria-hidden="true">{menuOpen ? 'close' : 'menu'}</span>
     </button>
-    <div className="nav-items" id="main-nav-links" onClick={() => setMenuOpen(false)}>
+    <div className="nav-items" id="main-nav-links">
       {pageType === 'home' ? <>{[['#eventos', 'Funcionalidades'], ['#organizer', 'Sobre'], ['#equipe', 'Equipe']].map(([hash, label]) =>
         <Link key={hash} to={`/${hash}`} className={location.hash === hash ? 'active' : ''} aria-current={location.hash === hash ? 'location' : undefined}
           onClick={() => {
+            setMenuOpen(false);
             if (location.pathname === '/' && typeof document !== 'undefined') {
               const target = document.getElementById(hash.slice(1));
               const prefersReduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
               target?.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth', block: 'start' });
             }
           }}>{label}</Link>)}</>
-        : <><NavLink to="/eventos" className={({ isActive }) => isActive || location.pathname.startsWith('/evento/') ? 'active' : ''}>Eventos</NavLink><NavLink to="/plano-de-ensino">Plano de Ensino</NavLink></>}
-      {canModerate && <NavLink to="/sugestoes">Sugestões</NavLink>}
-      {profile?.papel === 'admin' && <NavLink to="/admin" className="nav-admin-link">Admin</NavLink>}
+        : <><NavLink to="/eventos" onClick={() => setMenuOpen(false)} className={({ isActive }) => isActive || location.pathname.startsWith('/evento/') ? 'active' : ''}>Eventos</NavLink><NavLink to="/plano-de-ensino" onClick={() => setMenuOpen(false)}>Plano de Ensino</NavLink></>}
+      {canModerate && <NavLink to="/sugestoes" onClick={() => setMenuOpen(false)}>Sugestões</NavLink>}
+      {profile?.papel === 'admin' && <NavLink to="/admin" onClick={() => setMenuOpen(false)} className="nav-admin-link">Admin</NavLink>}
     </div>
     <div className="nav-right">
       {toggleTheme && <button className="theme-toggle" onClick={toggleTheme} aria-label={isDark ? 'Ativar tema claro' : 'Ativar tema escuro'} title={isDark ? 'Tema claro' : 'Tema escuro'}>

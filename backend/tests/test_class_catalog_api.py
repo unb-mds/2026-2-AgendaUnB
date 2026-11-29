@@ -22,7 +22,8 @@ def test_catalog_filters_follow_and_unfollow_preserves_events(api, catalog):
     client, sessions, user, _ = api
     oid, _ = catalog
     result = client.get('/api/v1/class-offerings?year=2026&semester=2&unit=FCTE&q=FGA0108').json()
-    assert result['total'] == 1 and result['items'][0]['class_number'] == '01'
+    assert result['total'] == 1
+    assert result['items'][0]['class_number'] == '01'
     assert client.get('/api/v1/class-offerings?q=inexistente').json()['items'] == []
     assert client.get('/api/v1/class-offerings?offset=1').json()['items'] == []
     assert client.get('/api/v1/class-offerings?semester=3').status_code == 422
@@ -48,7 +49,8 @@ def test_cache_failure_keeps_date_and_follows(api, catalog):
         db.add(CatalogSync(status='falha', completed_at=datetime.now(timezone.utc), started_at=datetime.now(timezone.utc)+timedelta(seconds=1)))
         db.commit()
     after = client.get('/api/v1/class-offerings').json()
-    assert after['stale'] and after['source_updated_at'] == before['source_updated_at']
+    assert after['stale']
+    assert after['source_updated_at'] == before['source_updated_at']
     assert len(client.get('/api/v1/me/class-offerings').json()['items']) == 1
 
 
@@ -67,7 +69,8 @@ def test_plan_is_bound_to_exact_offer(api, catalog):
     response = client.post('/api/v1/syllabus/text', json={'text': 'Prova em 20/11/2026', 'offering_id': str(oid), 'disciplina': 'Nome incorreto'})
     assert response.status_code == 202, response.text
     detail = client.get('/api/v1/syllabus/' + response.json()['id']).json()
-    assert detail['offeringId'] == str(oid) and detail['disciplina'] == 'Computação'
+    assert detail['offeringId'] == str(oid)
+    assert detail['disciplina'] == 'Computação'
     assert client.get(f'/api/v1/syllabus?offering_id={uuid4()}').json()['total'] == 0
 
 
@@ -125,11 +128,13 @@ def test_allowlist_filters_no_credentials_and_retry():
         assert request.url.host == 'followw.app'
         assert request.url.path == '/api/public/classrooms'
         assert dict(request.url.params) == {'unit': '673', 'semester': '2026.2'}
-        assert 'authorization' not in request.headers and 'cookie' not in request.headers
+        assert 'authorization' not in request.headers
+        assert 'cookie' not in request.headers
         return httpx.Response(429, headers={'Retry-After': '2', 'Set-Cookie': 'secret=value'}) if len(requests) == 1 else httpx.Response(200, json=[])
     client = FollowwClient(transport=httpx.MockTransport(handler), sleep=waits.append)
     assert client.get('/public/classrooms', unit=673, semester='2026.2') == []
-    assert len(requests) == 2 and 2 in waits
+    assert len(requests) == 2
+    assert 2 in waits
     for path, params in [('/private', {}), ('/public/subjects', {'semester': '2026.2'}), ('/public/classrooms', {'unit': 673, 'semester': '2026.3'})]:
         with pytest.raises(CatalogError): client.get(path, **params)
 
@@ -148,8 +153,11 @@ def test_identity_uses_classroom_id_only_and_preserves_zero():
     live = [{'subject': {'code': 'FGA0108', 'name': 'Computação', 'sigaa_id': 99}, 'number': '01', 'semester': '2026.2'}]
     subjects = [{'code': 'FGA0108', 'unit': {'id': 673}, 'classrooms': [{'number': '01', 'semester': '2026.2', 'sigaa_id': 777}]}]
     rows, rejected = normalize(live, subjects, {'id': 673}, '2026.2')
-    assert not rejected and rows[0]['oferta_origem_id'] == '777' and rows[0]['disciplina_origem_id'] == '99'
-    assert rows[0]['turma'] == '01' and rows[0]['nivel'] is None
+    assert not rejected
+    assert rows[0]['oferta_origem_id'] == '777'
+    assert rows[0]['disciplina_origem_id'] == '99'
+    assert rows[0]['turma'] == '01'
+    assert rows[0]['nivel'] is None
 
 
 def test_authentication_and_user_isolation(api, catalog):
@@ -191,8 +199,10 @@ def test_shared_versions_do_not_expose_private_author_text(api, catalog):
         db.commit(); pid = plan.id
     client.put(f'/api/v1/me/class-offerings/{oid}')
     response = client.get(f'/api/v1/class-offerings/{oid}/shared-plans')
-    assert response.status_code == 200 and response.json()['total'] == 1
-    assert response.json()['items'][0]['number'] == 2 and 'SEGREDO' not in response.text
+    assert response.status_code == 200
+    assert response.json()['total'] == 1
+    assert response.json()['items'][0]['number'] == 2
+    assert 'SEGREDO' not in response.text
     assert client.get(f'/api/v1/syllabus/{pid}/text').status_code == 404
     client.delete(f'/api/v1/me/class-offerings/{oid}')
     assert client.get(f'/api/v1/class-offerings/{oid}/shared-plans').status_code == 403
@@ -211,7 +221,8 @@ def test_catalog_retries_two_transient_timeouts_before_accepting_valid_empty_uni
     client = FollowwClient(transport=httpx.MockTransport(handler), sleep=waits.append)
     assert client.get('/public/classrooms', unit=1877, semester='2026.2') == []
     assert len(calls) == 3
-    assert 1 in waits and 2 in waits
+    assert 1 in waits
+    assert 2 in waits
 
 
 def test_timeout_and_excessive_retry_after_are_bounded():

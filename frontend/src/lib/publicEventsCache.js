@@ -125,10 +125,7 @@ export function extractBrasiliaDateTime(isoValue) {
   };
 }
 
-export function toUiEvent(event, isPersonal = false) {
-  const isAllDay = Boolean(event.all_day);
-  const startParts = extractBrasiliaDateTime(event.starts_at);
-  const endParts = extractBrasiliaDateTime(event.ends_at);
+function resolveUiDates(event, isAllDay, startParts, endParts) {
   const dataInicio = isAllDay
     ? (event.start_date || startParts?.date || '')
     : (startParts?.date || event.start_date || '');
@@ -136,16 +133,26 @@ export function toUiEvent(event, isPersonal = false) {
   let dataFim = dataInicio;
   if (isAllDay && event.end_date) {
     const inclusiveEnd = addCivilDays(event.end_date, -1);
-    dataFim = inclusiveEnd >= dataInicio ? inclusiveEnd : dataInicio;
-  } else if (!isAllDay && endParts?.date) {
-    dataFim = endParts.date >= dataInicio ? endParts.date : dataInicio;
+    if (inclusiveEnd > dataInicio) dataFim = inclusiveEnd;
+  } else if (!isAllDay && endParts?.date && endParts.date > dataInicio) {
+    dataFim = endParts.date;
   }
+  return { dataInicio, dataFim };
+}
 
+function resolveClicksCount(event) {
+  if (typeof event.outbound_clicks_count === 'number') return event.outbound_clicks_count;
+  if (typeof event.interessados_count === 'number') return event.interessados_count;
+  return 0;
+}
+
+export function toUiEvent(event, isPersonal = false) {
+  const isAllDay = Boolean(event.all_day);
+  const startParts = extractBrasiliaDateTime(event.starts_at);
+  const endParts = extractBrasiliaDateTime(event.ends_at);
+  const { dataInicio, dataFim } = resolveUiDates(event, isAllDay, startParts, endParts);
   const horarioInicio = isAllDay ? 'Dia inteiro' : (startParts?.time || '');
   const horarioFim = !isAllDay && endParts?.time ? endParts.time : '';
-  const clicksCount = typeof event.outbound_clicks_count === 'number'
-    ? event.outbound_clicks_count
-    : (typeof event.interessados_count === 'number' ? event.interessados_count : 0);
 
   return {
     id: event.id,
@@ -168,11 +175,44 @@ export function toUiEvent(event, isPersonal = false) {
     organizadorFoto: event.organizer_avatar || null,
     fonte: event.source || '',
     fonteUrl: event.source_url || '',
-    interessadosCount: clicksCount,
+    interessadosCount: resolveClicksCount(event),
     origem: event.origin || null,
     visibilidade: isPersonal ? 'Privado' : 'Público',
     criadoPorMim: isPersonal,
   };
+}
+
+function buildAllDayApiPayload(basePayload, data, dataFim) {
+  const startDate = data.trim();
+  const inclusiveEnd = dataFim?.trim() || startDate;
+  if (inclusiveEnd < startDate) {
+    throw new Error('A data de término não pode ser anterior à data de início.');
+  }
+  return {
+    ...basePayload,
+    all_day: true,
+    start_date: startDate,
+    end_date: addCivilDays(inclusiveEnd, 1),
+  };
+}
+
+function resolveOptionalEndIso(data, dataFim, horario, horarioFim, startsAt) {
+  const startDate = data.trim();
+  const trimmedEndDate = dataFim?.trim() || '';
+  const trimmedEndTime = horarioFim?.trim() || '';
+  const hasExplicitEnd = Boolean(trimmedEndTime || (trimmedEndDate && trimmedEndDate !== startDate));
+  if (!hasExplicitEnd) return null;
+
+  const targetEndDate = trimmedEndDate || startDate;
+  const effectiveEndTime = trimmedEndTime || horario.trim();
+  const endsAt = new Date(`${targetEndDate}T${effectiveEndTime}:00-03:00`);
+  if (Number.isNaN(endsAt.getTime())) {
+    throw new TypeError('Informe uma data e um horário de término válidos.');
+  }
+  if (endsAt.getTime() <= startsAt.getTime()) {
+    throw new Error('O horário de término deve ser posterior ao início.');
+  }
+  return endsAt.toISOString();
 }
 
 export function toApiEvent({
@@ -203,17 +243,7 @@ export function toApiEvent({
   };
 
   if (diaInteiro) {
-    const inclusiveEnd = (dataFim && dataFim.trim()) ? dataFim.trim() : data.trim();
-    if (inclusiveEnd < data.trim()) {
-      throw new Error('A data de término não pode ser anterior à data de início.');
-    }
-    const exclusiveEnd = addCivilDays(inclusiveEnd, 1);
-    return {
-      ...basePayload,
-      all_day: true,
-      start_date: data.trim(),
-      end_date: exclusiveEnd,
-    };
+    return buildAllDayApiPayload(basePayload, data, dataFim);
   }
 
   if (!horario || horario === 'Dia inteiro') {
@@ -222,24 +252,10 @@ export function toApiEvent({
 
   const startsAt = new Date(`${data.trim()}T${horario.trim()}:00-03:00`);
   if (Number.isNaN(startsAt.getTime())) {
-    throw new Error('Informe uma data e um horário válidos.');
+    throw new TypeError('Informe uma data e um horário válidos.');
   }
 
-  const targetEndDate = (dataFim && dataFim.trim()) ? dataFim.trim() : data.trim();
-  const hasExplicitEnd = Boolean((horarioFim && horarioFim.trim()) || (dataFim && dataFim.trim() && dataFim.trim() !== data.trim()));
-  let endsAtIso = null;
-
-  if (hasExplicitEnd) {
-    const effectiveEndTime = (horarioFim && horarioFim.trim()) ? horarioFim.trim() : horario.trim();
-    const endsAt = new Date(`${targetEndDate}T${effectiveEndTime}:00-03:00`);
-    if (Number.isNaN(endsAt.getTime())) {
-      throw new Error('Informe uma data e um horário de término válidos.');
-    }
-    if (endsAt.getTime() <= startsAt.getTime()) {
-      throw new Error('O horário de término deve ser posterior ao início.');
-    }
-    endsAtIso = endsAt.toISOString();
-  }
+  const endsAtIso = resolveOptionalEndIso(data, dataFim, horario, horarioFim, startsAt);
 
   return {
     ...basePayload,

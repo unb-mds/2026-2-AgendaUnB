@@ -99,8 +99,9 @@ def test_auth_rejects_unconfirmed_email_before_loading_role(monkeypatch):
         "confirmed_at": "2026-11-01T00:00:00Z",
     }))
     database = Mock()
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="user-token")
     with pytest.raises(HTTPException) as error:
-        get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials="user-token"), database)
+        get_current_user(credentials, database)
     assert error.value.status_code == 403
     database.scalar.assert_not_called()
 
@@ -164,4 +165,108 @@ def test_storage_list_prefix_and_strict_delete(storage, monkeypatch):
     monkeypatch.setattr(httpx, "delete", lambda *args, **kwargs: httpx.Response(503))
     with pytest.raises(HTTPException) as exc:
         storage.delete_objects_strict(["uid-1/a.pdf"])
+    assert exc.value.status_code == 503
+
+
+def test_storage_normalize_and_error_branches(storage, monkeypatch):
+    assert storage.normalize_path(None) == ""
+    assert (
+        storage.normalize_path("https://storage.example.test/storage/v1/object/public/syllabus_files/a//b/")
+        == "a/b"
+    )
+    assert storage.normalize_path("https://example.com/other/bucket/file.pdf") == ""
+    assert storage._is_not_found(httpx.Response(400, content=b"{invalid")) is False
+    assert storage._is_not_found(httpx.Response(500)) is False
+
+    def raise_connect(*args, **kwargs):
+        raise httpx.ConnectError("network down")
+
+    monkeypatch.setattr(httpx, "post", raise_connect)
+    with pytest.raises(HTTPException) as exc:
+        storage.upload_file("owner/file.pdf", b"pdf")
+    assert exc.value.status_code == 503
+
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: httpx.Response(500, content=b"not-json"))
+    with pytest.raises(HTTPException) as exc:
+        storage.upload_file("owner/file.pdf", b"pdf")
+    assert exc.value.status_code == 502
+
+    monkeypatch.setattr(httpx, "delete", raise_connect)
+    assert storage.delete_file("owner/file.pdf") is False
+    assert storage.delete_file_if_present("   ") is True
+    assert storage.delete_file_if_present("owner/file.pdf") is False
+
+    monkeypatch.setattr(httpx, "delete", lambda *args, **kwargs: httpx.Response(500))
+    assert storage.delete_file("owner/file.pdf") is False
+
+    monkeypatch.setattr(httpx, "delete", raise_connect)
+    with pytest.raises(HTTPException) as exc:
+        storage.delete_objects_strict(["owner/file.pdf"])
+    assert exc.value.status_code == 503
+
+
+@pytest.mark.parametrize(
+    "response_factory",
+    [
+        lambda: (_ for _ in ()).throw(httpx.ConnectError("down")),
+        lambda: httpx.Response(500),
+        lambda: httpx.Response(200, content=b"{bad-json"),
+        lambda: httpx.Response(200, json={"unexpected": "dict"}),
+    ],
+)
+def test_storage_list_prefix_failure_modes(storage, monkeypatch, response_factory):
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: response_factory())
+    with pytest.raises(HTTPException) as exc:
+        storage.list_prefix("uid-1/")
+    assert exc.value.status_code == 503
+
+
+def test_storage_list_prefix_handles_prefixed_and_empty_items(storage, monkeypatch):
+    items = [
+        {"name": "", "id": "0"},
+        {"name": "uid-1/already.pdf", "id": "1"},
+        {"name": "plain.pdf", "id": "2"},
+    ]
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: httpx.Response(200, json=items))
+    assert storage.list_prefix("uid-1/", page_size=10) == ["uid-1/already.pdf", "uid-1/plain.pdf"]
+
+
+def test_storage_download_file_success_and_error_cases(storage, monkeypatch):
+    class FakeStream:
+        def __init__(self, status_code: int, chunks: list[bytes] | None = None, exc: Exception | None = None):
+            self.status_code = status_code
+            self._chunks = chunks or []
+            self._exc = exc
+
+        def __enter__(self):
+            if self._exc is not None:
+                raise self._exc
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def iter_bytes(self):
+            yield from self._chunks
+
+    monkeypatch.setattr(httpx, "stream", lambda *args, **kwargs: FakeStream(200, [b"hello ", b"world"]))
+    assert storage.download_file("owner/ok.pdf") == b"hello world"
+
+    monkeypatch.setattr(httpx, "stream", lambda *args, **kwargs: FakeStream(404))
+    with pytest.raises(HTTPException) as exc:
+        storage.download_file("owner/missing.pdf")
+    assert exc.value.status_code == 503
+
+    monkeypatch.setattr(httpx, "stream", lambda *args, **kwargs: FakeStream(200, [b"abc", b"def"]))
+    with pytest.raises(HTTPException) as exc:
+        storage.download_file("owner/large.pdf", max_bytes=5)
+    assert exc.value.status_code == 413
+
+    monkeypatch.setattr(
+        httpx,
+        "stream",
+        lambda *args, **kwargs: FakeStream(200, exc=httpx.ConnectError("stream error")),
+    )
+    with pytest.raises(HTTPException) as exc:
+        storage.download_file("owner/down.pdf")
     assert exc.value.status_code == 503

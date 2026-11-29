@@ -356,8 +356,12 @@ def test_oversized_upload_reads_only_limit_plus_one(monkeypatch):
 
     stream = BoundedFile(b"%PDF-" + b"x" * 100_000)
     upload = UploadFile(stream, filename="plano.pdf", headers=Headers({"content-type": "application/pdf"}))
+
+    def _validate():
+        return asyncio.run(validate_pdf_file(upload))
+
     with pytest.raises(HTTPException) as caught:
-        asyncio.run(validate_pdf_file(upload))
+        _validate()
     assert caught.value.status_code == 413
     assert stream.tell() == 51
 
@@ -527,7 +531,8 @@ def test_legacy_plan_without_upload_metadata_is_readable(api):
         body = response.json()
         plan = body["items"][0] if "items" in body else body
         assert plan["id"] == str(plan_id)
-        assert plan["fileName"] is None and plan["filePath"] is None
+        assert plan["fileName"] is None
+        assert plan["filePath"] is None
         assert plan["authorizationRequired"] is False
 
 

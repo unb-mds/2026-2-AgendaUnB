@@ -6,6 +6,11 @@ from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Integer,
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, synonym
 
+_FK_PROFILES_ID = "profiles.id"
+_FK_EVENTOS_ID = "eventos.id"
+_FK_VERSOES_PLANO_ID = "versoes_plano.id"
+_ONDELETE_SET_NULL = "SET NULL"
+
 
 class Base(DeclarativeBase):
     pass
@@ -44,7 +49,7 @@ class GoogleCalendarOAuthState(Base):
 
     state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), nullable=False, index=True
     )
     agenda_email: Mapped[str] = mapped_column(String, nullable=False)
     encrypted_code_verifier: Mapped[str] = mapped_column(Text, nullable=False)
@@ -60,7 +65,7 @@ class GoogleCalendarConnection(Base):
     __tablename__ = "google_calendar_connections"
 
     user_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), primary_key=True
+        Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), primary_key=True
     )
     google_sub: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     google_email: Mapped[str] = mapped_column(String, nullable=False)
@@ -83,7 +88,7 @@ class GoogleCalendarEventExport(Base):
     __tablename__ = "google_calendar_event_exports"
 
     user_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), primary_key=True
+        Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), primary_key=True
     )
     event_kind: Mapped[str] = mapped_column(String, primary_key=True)
     local_event_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -108,11 +113,11 @@ class PublicEvent(Base):
     )
     # Nulo em evento coletado: quem o identifica é a fonte (S7-B05).
     author_id: Mapped[UUID | None] = mapped_column(
-        "autor_id", Uuid(as_uuid=True), ForeignKey("profiles.id"), nullable=True
+        "autor_id", Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID), nullable=True
     )
     title: Mapped[str] = mapped_column("titulo", String, nullable=False)
     description: Mapped[str] = mapped_column("descricao", Text, nullable=False)
-    # Todo evento aprovado tem início; só item coletado em revisão pode não ter.
+    # Em evento aprovado este campo vem preenchido; só item coletado em revisão pode ficar nulo.
     starts_at: Mapped[datetime | None] = mapped_column(
         "data_evento", DateTime(timezone=True), nullable=True, index=True
     )
@@ -155,10 +160,10 @@ class PublicEvent(Base):
     )
     review_reason: Mapped[str | None] = mapped_column("motivo_revisao", String, nullable=True)
     possible_duplicate_of: Mapped[UUID | None] = mapped_column(
-        "possivel_duplicata_de", Uuid(as_uuid=True), ForeignKey("eventos.id", ondelete="SET NULL"), nullable=True
+        "possivel_duplicata_de", Uuid(as_uuid=True), ForeignKey(_FK_EVENTOS_ID, ondelete=_ONDELETE_SET_NULL), nullable=True
     )
     moderated_by: Mapped[UUID | None] = mapped_column(
-        "moderado_por", Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="SET NULL"), nullable=True
+        "moderado_por", Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete=_ONDELETE_SET_NULL), nullable=True
     )
     moderated_at: Mapped[datetime | None] = mapped_column("moderado_em", DateTime(timezone=True), nullable=True)
 
@@ -172,10 +177,10 @@ class SavedPublicEvent(Base):
     __tablename__ = "eventos_salvos"
 
     user_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), primary_key=True
+        Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), primary_key=True
     )
     event_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("eventos.id", ondelete="CASCADE"), primary_key=True, index=True
+        Uuid(as_uuid=True), ForeignKey(_FK_EVENTOS_ID, ondelete="CASCADE"), primary_key=True, index=True
     )
     created_at: Mapped[datetime] = mapped_column(
         "criado_em", DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -188,7 +193,7 @@ class EventClick(Base):
     __tablename__ = "cliques_evento"
 
     event_id: Mapped[UUID] = mapped_column(
-        "evento_id", Uuid(as_uuid=True), ForeignKey("eventos.id", ondelete="CASCADE"), primary_key=True
+        "evento_id", Uuid(as_uuid=True), ForeignKey(_FK_EVENTOS_ID, ondelete="CASCADE"), primary_key=True
     )
     click_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -231,7 +236,7 @@ class PersonalEvent(Base):
         "origem_avaliacao_id", Uuid(as_uuid=True), nullable=True
     )
     origin_version_id: Mapped[UUID | None] = mapped_column(
-        "origem_versao_id", Uuid(as_uuid=True), ForeignKey("versoes_plano.id", ondelete="SET NULL"), nullable=True
+        "origem_versao_id", Uuid(as_uuid=True), ForeignKey(_FK_VERSOES_PLANO_ID, ondelete=_ONDELETE_SET_NULL), nullable=True
     )
     origin_page: Mapped[int | None] = mapped_column("origem_pagina", Integer, nullable=True)
     origin_excerpt: Mapped[str | None] = mapped_column("origem_trecho", Text, nullable=True)
@@ -252,10 +257,10 @@ class Syllabus(Base):
         Uuid(as_uuid=True), primary_key=True, default=uuid4
     )
     user_id: Mapped[UUID] = mapped_column(
-        "user_id", Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False, index=True
+        "user_id", Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), nullable=False, index=True
     )
     professor_id: Mapped[UUID | None] = mapped_column(
-        "professor_id", Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=True
+        "professor_id", Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), nullable=True
     )
     file_name: Mapped[str | None] = mapped_column("nome_arquivo", String, nullable=True)
     file_path: Mapped[str | None] = mapped_column("caminho_arquivo", String, nullable=True)
@@ -272,7 +277,7 @@ class Syllabus(Base):
     ano: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     semestre: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     offering_id: Mapped[UUID | None] = mapped_column(
-        "oferta_id", Uuid(as_uuid=True), ForeignKey("ofertas_turma.id", ondelete="SET NULL"), nullable=True
+        "oferta_id", Uuid(as_uuid=True), ForeignKey("ofertas_turma.id", ondelete=_ONDELETE_SET_NULL), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         "criado_em", DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -302,7 +307,7 @@ class Syllabus(Base):
     text_revision: Mapped[int] = mapped_column("versao_texto", Integer, default=0, nullable=False)
     approved_version_id: Mapped[UUID | None] = mapped_column(
         "versao_aprovada_id", Uuid(as_uuid=True), ForeignKey(
-            "versoes_plano.id", ondelete="SET NULL", use_alter=True,
+            "versoes_plano.id", ondelete=_ONDELETE_SET_NULL, use_alter=True,
             name="planos_versao_aprovada_fkey"
         )
     )
@@ -346,7 +351,7 @@ class SyllabusCandidate(Base):
     provider: Mapped[str | None] = mapped_column("provedor", String, nullable=True)
     # No PostgreSQL é obrigatório; um trigger usa a versão mais recente do plano quando omitido.
     version_id: Mapped[UUID | None] = mapped_column(
-        "versao_id", Uuid(as_uuid=True), ForeignKey("versoes_plano.id", ondelete="CASCADE"), nullable=True, index=True
+        "versao_id", Uuid(as_uuid=True), ForeignKey(_FK_VERSOES_PLANO_ID, ondelete="CASCADE"), nullable=True, index=True
     )
     order: Mapped[int | None] = mapped_column("ordem", SmallInteger, nullable=True)
 
@@ -438,7 +443,7 @@ class ClassFollow(Base):
     __tablename__ = "vinculos_turma"
 
     user_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), primary_key=True
+        Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), primary_key=True
     )
     offering_id: Mapped[UUID] = mapped_column(
         "oferta_id", Uuid(as_uuid=True), ForeignKey("ofertas_turma.id", ondelete="RESTRICT"), primary_key=True
@@ -463,11 +468,11 @@ class SyllabusVersion(Base):
     )
     number: Mapped[int] = mapped_column("numero", SmallInteger, nullable=False)
     author_id: Mapped[UUID] = mapped_column(
-        "autor_id", Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False
+        "autor_id", Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), nullable=False
     )
     author_role: Mapped[str] = mapped_column("autor_papel", String, default="student", nullable=False)
     source_version_id: Mapped[UUID | None] = mapped_column(
-        "versao_origem_id", Uuid(as_uuid=True), ForeignKey("versoes_plano.id", ondelete="SET NULL"), nullable=True
+        "versao_origem_id", Uuid(as_uuid=True), ForeignKey(_FK_VERSOES_PLANO_ID, ondelete=_ONDELETE_SET_NULL), nullable=True
     )
     institutional_provenance: Mapped[bool] = mapped_column(
         "procedencia_institucional", Boolean, default=False, nullable=False
@@ -477,14 +482,14 @@ class SyllabusVersion(Base):
     # Evidência pública oficial, validada por admin. Papel do autor não a substitui.
     institutional_source_url: Mapped[str | None] = mapped_column("fonte_institucional_url", String, nullable=True)
     provenance_validated_by: Mapped[UUID | None] = mapped_column(
-        "procedencia_validada_por", Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="SET NULL"), nullable=True
+        "procedencia_validada_por", Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete=_ONDELETE_SET_NULL), nullable=True
     )
     provenance_validated_at: Mapped[datetime | None] = mapped_column(
         "procedencia_validada_em", DateTime(timezone=True), nullable=True
     )
     withdrawn_at: Mapped[datetime | None] = mapped_column("retirada_em", DateTime(timezone=True), nullable=True)
     withdrawn_by: Mapped[UUID | None] = mapped_column(
-        "retirada_por", Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="SET NULL"), nullable=True
+        "retirada_por", Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete=_ONDELETE_SET_NULL), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         "criado_em", DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -523,11 +528,11 @@ class ImportOperation(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False
+        Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), nullable=False
     )
     idempotency_key: Mapped[str] = mapped_column("chave", String, nullable=False)
     version_id: Mapped[UUID | None] = mapped_column(
-        "versao_id", Uuid(as_uuid=True), ForeignKey("versoes_plano.id", ondelete="SET NULL"), nullable=True
+        "versao_id", Uuid(as_uuid=True), ForeignKey(_FK_VERSOES_PLANO_ID, ondelete=_ONDELETE_SET_NULL), nullable=True
     )
     content_hash: Mapped[str] = mapped_column("conteudo_hash", String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -545,7 +550,7 @@ class ImportItem(Base):
     )
     candidate_id: Mapped[UUID] = mapped_column("avaliacao_id", Uuid(as_uuid=True), primary_key=True)
     event_id: Mapped[UUID | None] = mapped_column(
-        "evento_pessoal_id", Uuid(as_uuid=True), ForeignKey("eventos_pessoais.id", ondelete="SET NULL"), nullable=True
+        "evento_pessoal_id", Uuid(as_uuid=True), ForeignKey("eventos_pessoais.id", ondelete=_ONDELETE_SET_NULL), nullable=True
     )
     result: Mapped[str] = mapped_column("resultado", String, nullable=False)  # criado | ja_importado
     candidate_type: Mapped[str | None] = mapped_column("tipo_revisado", String, nullable=True)
@@ -557,7 +562,7 @@ class CandidateVote(Base):
     __tablename__ = "votos_avaliacao"
 
     user_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), primary_key=True
+        Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), primary_key=True
     )
     candidate_id: Mapped[UUID] = mapped_column(
         "avaliacao_id", Uuid(as_uuid=True), ForeignKey("avaliacoes.id", ondelete="CASCADE"), primary_key=True
@@ -582,14 +587,14 @@ class Reminder(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), nullable=False, index=True
     )
     event_kind: Mapped[str] = mapped_column("tipo_evento", String, nullable=False)
     personal_event_id: Mapped[UUID | None] = mapped_column(
         "evento_pessoal_id", Uuid(as_uuid=True), ForeignKey("eventos_pessoais.id", ondelete="CASCADE"), nullable=True
     )
     public_event_id: Mapped[UUID | None] = mapped_column(
-        "evento_id", Uuid(as_uuid=True), ForeignKey("eventos.id", ondelete="CASCADE"), nullable=True
+        "evento_id", Uuid(as_uuid=True), ForeignKey(_FK_EVENTOS_ID, ondelete="CASCADE"), nullable=True
     )
     event_starts_at: Mapped[datetime] = mapped_column("inicio_referencia", DateTime(timezone=True), nullable=False)
     scheduled_for: Mapped[datetime] = mapped_column("agendado_para", DateTime(timezone=True), nullable=False)
@@ -624,7 +629,7 @@ class TermAcceptance(Base):
     __tablename__ = "aceites_termos"
 
     user_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), primary_key=True
+        Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), primary_key=True
     )
     document: Mapped[str] = mapped_column("documento", String, primary_key=True)
     version: Mapped[str] = mapped_column("versao", String(40), primary_key=True)
@@ -640,7 +645,7 @@ class Consent(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid(as_uuid=True), ForeignKey(_FK_PROFILES_ID, ondelete="CASCADE"), nullable=False, index=True
     )
     purpose: Mapped[str] = mapped_column("finalidade", String, nullable=False)
     reference_id: Mapped[UUID | None] = mapped_column("referencia_id", Uuid(as_uuid=True), nullable=True)

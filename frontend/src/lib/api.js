@@ -4,8 +4,6 @@ import {
   getCachedPublic,
   isCachedPublicFresh,
   setCachedPublic,
-  toApiEvent,
-  toUiEvent,
 } from './publicEventsCache';
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api/v1')
@@ -139,7 +137,8 @@ async function request(path, { auth = false, ...options } = {}) {
 }
 
 // Exported for feature clients that share authentication and error handling.
-export { request, toApiEvent, toUiEvent };
+export { request };
+export { toApiEvent, toUiEvent } from './publicEventsCache';
 
 export const eventsApi = {
   suggest: (event) => request('/suggestions', {

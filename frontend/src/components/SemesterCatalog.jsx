@@ -25,6 +25,81 @@ const validateResults = result => {
   return result;
 };
 
+function formatCatalogSearchStatus(catalog) {
+  if (catalog.loading) return 'Buscando turmas…';
+  if (!catalog.data) return '';
+  const suffix = catalog.data.total === 1 ? 'turma encontrada' : 'turmas encontradas';
+  return `${catalog.data.total} ${suffix}`;
+}
+
+function formatSelectionText(count) {
+  const unit = count === 1 ? 'turma selecionada' : 'turmas selecionadas';
+  return `${count} ${unit}`;
+}
+
+function formatFollowResultMessage(following, count) {
+  if (!following) return 'Turma removida da sua lista. Seus compromissos foram preservados.';
+  const addedSuffix = count === 1 ? 'turma adicionada' : 'turmas adicionadas';
+  return `${count} ${addedSuffix} à sua lista.`;
+}
+
+function OfferOptionItem({ offer, isFollowed, isSelected, busy, onToggle }) {
+  const checked = isFollowed || isSelected;
+  let availabilityNote = null;
+  if (isFollowed) availabilityNote = <small>Turma seguida</small>;
+  else if (!offer.available) availabilityNote = <small>Oferta indisponível</small>;
+
+  return (
+    <li>
+      <label className={`semester-offer-option${isSelected ? ' is-selected' : ''}`}>
+        <input
+          type="checkbox"
+          aria-label={`Selecionar turma ${offer.class_number} de ${offer.subject_name}`}
+          checked={checked}
+          disabled={busy || isFollowed || !offer.available}
+          onChange={event => onToggle(offer, event.target.checked)}
+        />
+        <span className="semester-offer-info">
+          <strong>Turma {offer.class_number}</strong>
+          <span>{offer.teacher || 'Professor não informado'}</span>
+          {offer.level && <small>{offer.level}</small>}
+          {availabilityNote}
+        </span>
+        <span className="semester-offer-schedule"><Icon>schedule</Icon>{offer.schedule || 'Horário não informado'}</span>
+      </label>
+    </li>
+  );
+}
+
+function CatalogSubjectGroup({ subject, selected, followedIds, busy, onToggle }) {
+  const selectedInSubject = subject.offers.filter(offer => selected[offer.id] || followedIds.has(offer.id)).length;
+  const offersSuffix = subject.offers.length === 1 ? 'turma' : 'turmas';
+  return (
+    <details className="semester-catalog-subject">
+      <summary>
+        <Icon>chevron_right</Icon>
+        <span className="semester-subject-name">{subject.name}<small>{subject.code}</small></span>
+        <span className="semester-subject-count">
+          {subject.offers.length} {offersSuffix}
+          {selectedInSubject > 0 && <small>{selectedInSubject} na sua seleção</small>}
+        </span>
+      </summary>
+      <ul className="semester-catalog-options">
+        {subject.offers.map(offer => (
+          <OfferOptionItem
+            key={offer.id}
+            offer={offer}
+            isFollowed={followedIds.has(offer.id)}
+            isSelected={!!selected[offer.id]}
+            busy={busy}
+            onToggle={onToggle}
+          />
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 export default function SemesterCatalog({
   userId, period, periods, followed, onFollowed, onContinue, onPeriodChange,
 }) {
@@ -36,15 +111,15 @@ export default function SemesterCatalog({
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState({});
   const [message, setMessage] = useState('');
-  const [justFollowed, setJustFollowed] = useState(false);
+  const [justFollowed, setJustFollowed] = useState([]);
   const request = useRef(null);
   const { data: filters, error: filtersError, retry: retryFilters } = useSyllabusResource(userId, catalogApi.filters);
-  const load = useCallback(async signal => validateResults(await catalogApi.search({ ...search, limit: PAGE_SIZE, offset }, signal)), [search, offset]);
-  const catalog = useSyllabusResource(search ? JSON.stringify([userId, search, offset]) : null, load);
-  const [catalogPeriod, setCatalogPeriod] = useState('');
-  const choices = [...new Set([...(filters?.periods || []), ...periods])].sort().reverse();
-  const selectedPeriod = catalogPeriod || period || choices[0] || '';
+  const choices = [...new Set([...(filters?.periods || []), ...periods])].sort((a, b) => b.localeCompare(a));
+  const selectedPeriod = period || choices[0] || '';
   const periodOptions = choices.includes(selectedPeriod) || !selectedPeriod ? choices : [selectedPeriod, ...choices];
+  const activeSearch = search && `${search.year}.${search.semester}` === selectedPeriod ? search : null;
+  const load = useCallback(async signal => validateResults(await catalogApi.search({ ...activeSearch, limit: PAGE_SIZE, offset }, signal)), [activeSearch, offset]);
+  const catalog = useSyllabusResource(activeSearch ? JSON.stringify([userId, activeSearch, offset]) : null, load);
 
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
@@ -52,6 +127,30 @@ export default function SemesterCatalog({
     const timer = setTimeout(() => { retryFilters(); catalog.retry(); }, 15000);
     return () => clearTimeout(timer);
   }, [filtersError, catalog.error]);
+
+  const toggleOfferSelection = (offer, checked) => {
+    setSelected(current => {
+      const next = { ...current };
+      if (checked) next[offer.id] = offer;
+      else delete next[offer.id];
+      return next;
+    });
+  };
+
+  async function followOneOffer(offer, following, controller, saved) {
+    try {
+      await catalogApi.follow(offer.id, following, controller.signal);
+      if (controller.signal.aborted) return;
+      onFollowed(offer, following);
+      toggleOfferSelection(offer, false);
+      saved.push(offer.id);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setErrors(current => ({ ...current, [offer.id]: error.message || 'Tente novamente.' }));
+      }
+    }
+  }
+
   async function follow(offers, following = true) {
     if (request.current || !offers.length) return;
     const controller = new AbortController();
@@ -59,30 +158,18 @@ export default function SemesterCatalog({
     setBusy(true);
     setErrors({});
     setMessage('');
-    setJustFollowed(false);
-    let saved = 0;
+    setJustFollowed([]);
+    const saved = [];
     try {
-      for (const offer of offers) {
-        if (controller.signal.aborted) break;
-        try {
-          await catalogApi.follow(offer.id, following, controller.signal);
-          if (controller.signal.aborted) break;
-          onFollowed(offer, following);
-          setSelected(current => {
-            const next = { ...current };
-            delete next[offer.id];
-            return next;
-          });
-          saved++;
-        } catch (error) {
-          if (!controller.signal.aborted) setErrors(current => ({ ...current, [offer.id]: error.message || 'Tente novamente.' }));
-        }
-      }
-      if (!controller.signal.aborted && saved) {
-        setJustFollowed(following);
-        setMessage(following
-          ? `${saved} ${saved === 1 ? 'turma adicionada' : 'turmas adicionadas'} à sua lista.`
-          : 'Turma removida da sua lista. Seus compromissos foram preservados.');
+      await offers.reduce(
+        (chain, offer) => chain.then(() => (
+          controller.signal.aborted ? undefined : followOneOffer(offer, following, controller, saved)
+        )),
+        Promise.resolve(),
+      );
+      if (!controller.signal.aborted && saved.length) {
+        if (following) setJustFollowed(saved);
+        setMessage(formatFollowResultMessage(following, saved.length));
       }
     } finally {
       request.current = null;
@@ -91,6 +178,9 @@ export default function SemesterCatalog({
   }
   const followedIds = new Set(followed.map(offer => offer.id));
   const selectedOffers = Object.values(selected).filter(offer => !followedIds.has(offer.id));
+  const selectionSummaryText = formatSelectionText(selectedOffers.length);
+  const followSubmitText = busy ? 'Adicionando turmas…' : `Seguir ${selectionSummaryText}`;
+
   return <div className="semester-step-classes">
     <section className="semester-section semester-catalog" aria-labelledby="semester-catalog-title">
       <h2 id="semester-catalog-title" tabIndex={-1}>Catálogo de turmas</h2>
@@ -104,11 +194,8 @@ export default function SemesterCatalog({
         catalog.retry();
       }}>
         <div className="semester-field semester-catalog-filter">
-          <span>Ano/Período</span>
-          <CustomSelect ariaLabel="Ano/Período" value={selectedPeriod} onChange={value => {
-            setCatalogPeriod(value);
-            onPeriodChange?.(value);
-          }} placeholder="Selecione"
+          <span>Semestre</span>
+          <CustomSelect ariaLabel="Semestre" value={selectedPeriod} onChange={onPeriodChange} placeholder="Selecione"
             allowClear={false} disabled={!periodOptions.length} options={periodOptions.map(value => ({ value, label: value }))} />
         </div>
         <div className="semester-field semester-catalog-filter semester-unit-filter">
@@ -119,47 +206,31 @@ export default function SemesterCatalog({
               return { value: item.id, label, title: label };
             })} />
         </div>
-        <label className="semester-field">Disciplina, código, professor ou turma
+        <label className="semester-field">
+          Disciplina, código, professor ou turma{' '}
           <input type="search" maxLength={150} value={query} placeholder="Ex.: FGA0108" onChange={event => setQuery(event.target.value)} />
         </label>
-        <button className={`manage-button${selectedOffers.length ? '' : ' primary'}`} disabled={catalog.loading || !selectedPeriod}><Icon>search</Icon>Buscar turmas</button>
+        <button type="submit" className={`manage-button${selectedOffers.length ? '' : ' primary'}`} disabled={catalog.loading || !selectedPeriod}><Icon>search</Icon>Buscar turmas</button>
       </form>
       <Feedback error={filtersError && 'Não foi possível carregar os períodos do catálogo.'} onRetry={retryFilters} />
       <Feedback error={catalog.error?.message} onRetry={catalog.retry} />
-      <p role="status">{catalog.loading ? 'Buscando turmas…' : catalog.data ? `${catalog.data.total} ${catalog.data.total === 1 ? 'turma encontrada' : 'turmas encontradas'}` : ''}</p>
+      <output>{formatCatalogSearchStatus(catalog)}</output>
       {catalog.data?.stale && <p>Catálogo desatualizado. A busca usa os últimos dados disponíveis.</p>}
-      {!search && <p className="semester-muted">Busque pelo nome da matéria, código ou professor. Use a unidade para refinar os resultados.</p>}
+      {!activeSearch && <p className="semester-muted">Busque pelo nome da matéria, código ou professor. Use a unidade para refinar os resultados.</p>}
       {catalog.data?.total === 0 && <p className="semester-muted">Tente outro nome ou código, ou busque em todas as unidades.</p>}
       <div className="semester-catalog-results" aria-busy={catalog.loading}>
         {groupOffers(catalog.data?.items || []).map(unitGroup => <section className="semester-catalog-unit" key={unitGroup.key} aria-label={unitGroup.name}>
           <h3>{unitGroup.name}</h3>
-          {[...unitGroup.subjects.values()].map(subject => <details className="semester-catalog-subject" key={subject.key}>
-            <summary><Icon>chevron_right</Icon><span className="semester-subject-name">{subject.name}<small>{subject.code}</small></span>
-              <span className="semester-subject-count">{subject.offers.length} {subject.offers.length === 1 ? 'turma' : 'turmas'}
-                {subject.offers.some(offer => selected[offer.id] || followedIds.has(offer.id)) && <small>{subject.offers.filter(offer => selected[offer.id] || followedIds.has(offer.id)).length} na sua seleção</small>}
-              </span>
-            </summary>
-            <ul className="semester-catalog-options">{subject.offers.map(offer => <li key={offer.id}>
-          <label className={`semester-offer-option${selected[offer.id] ? ' is-selected' : ''}`}>
-            <input type="checkbox" aria-label={`Selecionar turma ${offer.class_number} de ${offer.subject_name}`}
-              checked={followedIds.has(offer.id) || !!selected[offer.id]} disabled={busy || followedIds.has(offer.id) || !offer.available}
-              onChange={event => {
-                const checked = event.target.checked;
-                setSelected(current => {
-                  const next = { ...current };
-                  if (checked) next[offer.id] = offer;
-                  else delete next[offer.id];
-                  return next;
-                });
-              }} />
-            <span className="semester-offer-info"><strong>Turma {offer.class_number}</strong><span>{offer.teacher || 'Professor não informado'}</span>
-              {offer.level && <small>{offer.level}</small>}
-              {followedIds.has(offer.id) ? <small>Turma seguida</small> : !offer.available && <small>Oferta indisponível</small>}
-            </span>
-            <span className="semester-offer-schedule"><Icon>schedule</Icon>{offer.schedule || 'Horário não informado'}</span>
-          </label>
-        </li>)}</ul>
-          </details>)}
+          {[...unitGroup.subjects.values()].map(subject => (
+            <CatalogSubjectGroup
+              key={subject.key}
+              subject={subject}
+              selected={selected}
+              followedIds={followedIds}
+              busy={busy}
+              onToggle={toggleOfferSelection}
+            />
+          ))}
         </section>)}
       </div>
       {catalog.data?.total > PAGE_SIZE && <div className="semester-pagination">
@@ -168,8 +239,10 @@ export default function SemesterCatalog({
         <button className="manage-button" disabled={catalog.loading || offset + PAGE_SIZE >= catalog.data.total} onClick={() => setOffset(offset + PAGE_SIZE)}>Próxima</button>
       </div>}
       {selectedOffers.length > 0 && <div className="semester-catalog-selection">
-        <div className="semester-section-heading"><strong role="status">{selectedOffers.length} {selectedOffers.length === 1 ? 'turma selecionada' : 'turmas selecionadas'}</strong>
-          <button type="button" className="management-text-button" disabled={busy} onClick={() => setSelected({})}>Limpar seleção</button></div>
+        <div className="semester-section-heading">
+          <output className="semester-selected-count"><strong>{selectionSummaryText}</strong></output>
+          <button type="button" className="management-text-button" disabled={busy} onClick={() => setSelected({})}>Limpar seleção</button>
+        </div>
         <ul className="semester-selected-offers">{selectedOffers.map(offer => <li key={offer.id}>
           <span>{offer.subject_name} · Turma {offer.class_number}<small>{offer.subject_code} · {offer.year}.{offer.semester}</small></span>
           <button type="button" className="manage-button" aria-label={`Remover turma ${offer.class_number} de ${offer.subject_name} da seleção`} disabled={busy}
@@ -177,16 +250,17 @@ export default function SemesterCatalog({
         </li>)}</ul>
         <p className="semester-muted">Seguir uma turma é uma declaração sua e não comprova matrícula.</p>
         <button type="button" className="manage-button primary" disabled={busy} onClick={() => follow(selectedOffers)}>
-          {busy ? 'Adicionando turmas…' : `Seguir ${selectedOffers.length} ${selectedOffers.length === 1 ? 'turma selecionada' : 'turmas selecionadas'}`}
+          {followSubmitText}
         </button>
       </div>}
       {(message || Object.keys(errors).length > 0) && (
         <div className="semester-catalog-feedback">
           {message && (
             <div className="semester-catalog-status-row">
-              <p role="status">{message}</p>
-              {justFollowed && followed.length > 0 && onContinue && (
-                <button type="button" className="manage-button primary" onClick={onContinue}>
+              <output>{message}</output>
+              {justFollowed.length > 0 && followed.length > 0 && onContinue && (
+                <button type="button" className="manage-button primary"
+                  onClick={() => onContinue(justFollowed.length === 1 ? justFollowed[0] : undefined)}>
                   Avançar para organizar datas<Icon>arrow_forward</Icon>
                 </button>
               )}
@@ -206,7 +280,7 @@ export default function SemesterCatalog({
           <p className="semester-muted">Turmas em que você declarou vínculo para enviar planos ou importar datas compartilhadas.</p>
         </div>
         {followed.length > 0 && onContinue && (
-          <button type="button" className="manage-button primary" onClick={onContinue}>
+          <button type="button" className="manage-button primary" onClick={() => onContinue()}>
             Avançar para organizar datas<Icon>arrow_forward</Icon>
           </button>
         )}

@@ -11,7 +11,7 @@ _PERIOD_STARTS = {
     "N": ("19:00", "19:50", "20:50", "21:40"),
 }
 _PERIOD_MINUTES = {"M": 55, "T": 55, "N": 50}
-_CODE = re.compile(r"([2-7]+)([MTN])([1-6]+)")
+_CODE = re.compile(r"([2-7]{1,12})([MTN])([1-6]{1,12})")
 _SCHEDULE_LINE = re.compile(
     rf"(?:(?:hor[áa]rios?(?:\s+(?:da\s+turma|(?:das?|de)\s+aulas?))?(?:\s*[:=|–—-]\s*|\s+)"
     rf"|turma\s*:?\s*\w+\s*[:=|–—-]\s*))?(?P<codes>{_CODE.pattern}(?:[\s,;|/]+{_CODE.pattern})*)\.?",

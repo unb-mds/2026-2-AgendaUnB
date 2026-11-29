@@ -64,7 +64,7 @@ def _return_to_frontend(settings: GoogleOAuthSettings, result: str) -> RedirectR
     )
 
 
-@router.post("/authorization", response_model=AuthorizationResponse)
+@router.post("/authorization", responses={403: {"description": "E-mail não confirmado"}})
 def begin_authorization(
     response: Response,
     user: CurrentUser = Depends(get_current_user),
@@ -110,7 +110,7 @@ def authorization_form_callback(
     return _complete_callback(db, state, code, error)
 
 
-@router.get("/connection", response_model=ConnectionResponse)
+@router.get("/connection")
 def connection_status(
     response: Response,
     user: CurrentUser = Depends(get_current_user),
@@ -124,7 +124,7 @@ def connection_status(
     )
 
 
-@router.delete("/connection", response_model=DisconnectResponse)
+@router.delete("/connection")
 def disconnect_calendar(
     response: Response,
     user: CurrentUser = Depends(get_current_user),
@@ -144,7 +144,7 @@ def recover_destination(
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
-@router.post("/exports/preview", response_model=ExportPreviewResponse)
+@router.post("/exports/preview")
 def preview_selected_exports(
     payload: ExportRequest,
     response: Response,
@@ -162,7 +162,7 @@ def preview_selected_exports(
     )
 
 
-@router.post("/exports", response_model=list[ExportResult])
+@router.post("/exports")
 def export_selected(
     payload: ExportRequest,
     response: Response,

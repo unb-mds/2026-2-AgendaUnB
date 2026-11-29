@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
 import { syllabusApi } from '../lib/syllabusApi';
 import { isProcessing, syllabusError, validatePdf } from '../lib/syllabus';
@@ -265,7 +265,8 @@ function SemesterPlansSession({ children, userId }) {
       setResults(current => {
         const count = events.length + (current[id]?.count || 0);
         const removed = payload.length - events.length + (current[id]?.removed || 0);
-        return { ...current, [id]: { count, removed, success: `${count} na agenda${removed ? ` · ${removed} removida(s) anteriormente` : ''}` } };
+        const removedText = removed ? ` · ${removed} removida(s) anteriormente` : '';
+        return { ...current, [id]: { count, removed, success: `${count} na agenda${removedText}` } };
       });
       return true;
     } catch (error) {
@@ -279,35 +280,47 @@ function SemesterPlansSession({ children, userId }) {
     }
   }
 
+  function groupSelectionsByPlan(items) {
+    const groups = new Map();
+    for (const item of items) {
+      if (operations.current.has(item.planId) || requests.current.has(`authorize:${item.planId}`)) continue;
+      const group = groups.get(item.planId) || [];
+      group.push(item);
+      groups.set(item.planId, group);
+    }
+    return groups;
+  }
+
+  async function confirmPlanGroup(id, group, signal) {
+    for (let offset = 0; offset < group.length; offset += MAX_CONFIRMATION_CANDIDATES) {
+      const chunk = group.slice(offset, offset + MAX_CONFIRMATION_CANDIDATES);
+      const plan = plans[id];
+      let payload;
+      try {
+        payload = buildReviewConfirmation(chunk.map(item => ({ ...item, decision: 'selected' })), plan.candidates);
+      } catch (error) {
+        writeResult(id, { error: syllabusError(error) });
+        return;
+      }
+      const saved = await sendOperation({ id, payload, key: crypto.randomUUID(), draftKeys: chunk.map(item => item.key) }, signal);
+      if (!saved) return;
+    }
+  }
+
   async function confirm(items) {
     if (confirmLock.current) return;
     const signal = session.current?.signal;
     if (!signal || signal.aborted) return;
-    const groups = new Map();
-    for (const item of items) {
-      if (operations.current.has(item.planId) || requests.current.has(`authorize:${item.planId}`)) continue;
-      if (!groups.has(item.planId)) groups.set(item.planId, []);
-      groups.get(item.planId).push(item);
-    }
+    const groups = groupSelectionsByPlan(items);
     confirmLock.current = true;
     setConfirming(true);
     try {
-      for (const [id, group] of groups) {
-        if (signal.aborted) break;
-        for (let offset = 0; offset < group.length; offset += MAX_CONFIRMATION_CANDIDATES) {
-          const chunk = group.slice(offset, offset + MAX_CONFIRMATION_CANDIDATES);
-          const plan = plans[id];
-          let payload;
-          try {
-            payload = buildReviewConfirmation(chunk.map(item => ({ ...item, decision: 'selected' })), plan.candidates);
-          } catch (error) {
-            writeResult(id, { error: syllabusError(error) });
-            break;
-          }
-          const saved = await sendOperation({ id, payload, key: crypto.randomUUID(), draftKeys: chunk.map(item => item.key) }, signal);
-          if (!saved) break;
-        }
-      }
+      await Array.from(groups).reduce(
+        (chain, [id, group]) => chain.then(() => (
+          signal.aborted ? undefined : confirmPlanGroup(id, group, signal)
+        )),
+        Promise.resolve(),
+      );
     } finally {
       confirmLock.current = false;
       if (!signal.aborted) setConfirming(false);
@@ -345,11 +358,13 @@ function SemesterPlansSession({ children, userId }) {
     }
   }
 
-  return <Context.Provider value={{
+  const contextValue = useMemo(() => ({
     uploads, rawText, setRawText, addFiles, addText, remove, deleteSubmissions, retryUpload, uploadNotice, acknowledgeUpload, retryUncertainUpload,
     plans, recent, planErrors, loadPlan, observe, drafts, changeDrafts, authorizations, authorize,
     checkAuthorization, results, confirming, confirm, reconcile,
-  }}>{children}</Context.Provider>;
+  }), [uploads, rawText, uploadNotice, plans, recent, planErrors, drafts, authorizations, results, confirming, loadPlan, observe, changeDrafts, authorize]);
+
+  return <Context.Provider value={contextValue}>{children}</Context.Provider>;
 }
 
 export const useSemesterPlans = () => useContext(Context);

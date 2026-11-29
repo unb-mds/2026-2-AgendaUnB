@@ -32,10 +32,10 @@ export function useSyllabusResource(key, load, shouldPoll, interval = 5000) {
     const onVisibility = () => {
       clearTimeout(timer);
       controller?.abort();
-      if (!document.hidden && !stopped) run();
+      if (!document.hidden && !stopped) void run();
     };
     document.addEventListener('visibilitychange', onVisibility);
-    run();
+    void run();
     return () => {
       active = false;
       clearTimeout(timer);

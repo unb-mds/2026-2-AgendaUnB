@@ -79,7 +79,9 @@ export function formatEventSchedule(event) {
   const endTime = event.horarioFim || '';
 
   if (endLabel) {
-    return `${startLabel}${startTime ? ` (${startTime})` : ''} até ${endLabel}${endTime ? ` (${endTime})` : ''}`;
+    const startSuffix = startTime ? ` (${startTime})` : '';
+    const endSuffix = endTime ? ` (${endTime})` : '';
+    return `${startLabel}${startSuffix} até ${endLabel}${endSuffix}`;
   }
   if (startTime && endTime && endTime !== startTime) {
     return `${startLabel} · ${startTime} – ${endTime}`;

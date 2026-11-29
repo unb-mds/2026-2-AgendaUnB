@@ -64,17 +64,17 @@ export function ManagementSelect({ label, value, options, onChange, disabled = f
   };
 
   return <div ref={rootRef} className={`management-select${open ? ' open' : ''}${dropUp ? ' drop-up' : ''}`}
-    onKeyDown={handleKeyDown} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
     <button ref={triggerRef} type="button" className="management-select-trigger" aria-label={label}
       aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
-      disabled={disabled} onClick={() => open ? setOpen(false) : showOptions()}>
+      disabled={disabled} onKeyDown={handleKeyDown} onClick={() => open ? setOpen(false) : showOptions()}>
       <span>{selected?.label ?? ''}</span><Icon>expand_more</Icon>
     </button>
     {open && <div id={listId} className="management-select-menu" role="listbox" aria-label={label}>
       {options.map((option, index) => <button key={option.value} ref={element => { optionRefs.current[index] = element; }}
         type="button" role="option" aria-selected={option.value === value}
         className={`management-select-option${option.value === value ? ' selected' : ''}`}
-        onClick={() => choose(option.value)}>{option.label}</button>)}
+        onKeyDown={handleKeyDown} onClick={() => choose(option.value)}>{option.label}</button>)}
     </div>}
   </div>;
 }
@@ -98,7 +98,7 @@ export function ManagementShell({ title, description, children }) {
 
 export function ProtectedRoute({ roles, children }) {
   const { user, profile, loading } = useAuth();
-  if (loading) return <div className="management-state" role="status">Verificando acesso…</div>;
+  if (loading) return <output className="management-state">Verificando acesso…</output>;
   if (!user || !roles.includes(profile?.papel)) return <ManagementShell title="Acesso restrito" description={user
     ? 'Seu perfil não tem permissão para acessar esta página.' : 'Entre na sua conta para acessar esta página.'}>
     <Link className="manage-button primary" to={user ? '/eventos' : '/'}>{user ? 'Voltar aos eventos' : 'Ir para o login'}</Link>

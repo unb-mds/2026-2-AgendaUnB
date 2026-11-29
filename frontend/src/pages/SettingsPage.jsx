@@ -173,7 +173,7 @@ export default function SettingsPage() {
       clearUserLocalData(deletedUserId);
       await clearPendingSignupLegal(deletedEmail);
       setDeleteOpen(false);
-      navigate('/?conta=excluida', { replace: true });
+      void navigate('/?conta=excluida', { replace: true });
       void supabase.auth.signOut({ scope: 'local' }).catch(() => null);
     } catch (err) {
       setDeleteError(formatAccountError(err, 'delete'));
@@ -223,16 +223,20 @@ export default function SettingsPage() {
 
           <Feedback error={legalFeedback.error} success={legalFeedback.success} />
 
-          {loading ? (
-            <p className="management-muted" role="status">Carregando versões vigentes…</p>
-          ) : !legalDocs ? (
+          {loading && <output className="management-muted">Carregando versões vigentes…</output>}
+          {!loading && !legalDocs && (
             <p className="management-muted">Não foi possível verificar as versões aceitas no momento.</p>
-          ) : (
+          )}
+          {!loading && legalDocs && (
             <ul className="settings-item-list">
               {DOCUMENT_ITEMS.map(({ key, title, href }) => {
                 const doc = legalDocs[key];
                 const isPending = doc.pending;
                 const isBusy = legalBusyKey === key;
+                const acceptedAtSuffix = doc.acceptedAt ? ` em ${formatTimestamp(doc.acceptedAt)}` : '';
+                const acceptedSummary = doc.acceptedVersion
+                  ? ` · Último aceite: ${doc.acceptedVersion}${acceptedAtSuffix}`
+                  : ' · Ainda não aceito';
                 return (
                   <li key={key} className="settings-item-row">
                     <div className="settings-item-info">
@@ -244,9 +248,7 @@ export default function SettingsPage() {
                       </div>
                       <p className="management-muted">
                         Versão vigente: <strong>{doc.currentVersion}</strong>
-                        {doc.acceptedVersion
-                          ? ` · Último aceite: ${doc.acceptedVersion}${doc.acceptedAt ? ` em ${formatTimestamp(doc.acceptedAt)}` : ''}`
-                          : ' · Ainda não aceito'}
+                        {acceptedSummary}
                       </p>
                     </div>
                     <div className="settings-item-actions">
@@ -285,15 +287,21 @@ export default function SettingsPage() {
                 <div className="settings-item-title">
                   <strong>Google Agenda</strong>
                   <span className={`settings-status-badge ${activeGoogleConsent ? 'ok' : 'neutral'}`}>
-                    {activeGoogleConsent ? 'Autorizado' : googleConsent?.revokedAt ? 'Revogado' : 'Não autorizado'}
+                    {(() => {
+                      if (activeGoogleConsent) return 'Autorizado';
+                      return googleConsent?.revokedAt ? 'Revogado' : 'Não autorizado';
+                    })()}
                   </span>
                 </div>
                 <p className="management-muted">
-                  {activeGoogleConsent
-                    ? `Autorizado em ${formatTimestamp(activeGoogleConsent.grantedAt)}. Ao revogar, os tokens são apagados no servidor e eventos já exportados permanecem na agenda "Agenda UnB" do Google.`
-                    : googleConsent?.revokedAt
+                  {(() => {
+                    if (activeGoogleConsent) {
+                      return `Autorizado em ${formatTimestamp(activeGoogleConsent.grantedAt)}. Ao revogar, os tokens são apagados no servidor e eventos já exportados permanecem na agenda "Agenda UnB" do Google.`;
+                    }
+                    return googleConsent?.revokedAt
                       ? `Última revogação em ${formatTimestamp(googleConsent.revokedAt)}. Você pode reconectar a qualquer momento em Meus Eventos.`
-                      : 'Nenhuma conexão ativa com o Google Agenda.'}
+                      : 'Nenhuma conexão ativa com o Google Agenda.';
+                  })()}
                 </p>
               </div>
               <div className="settings-item-actions">
@@ -457,7 +465,6 @@ export default function SettingsPage() {
                 className="manage-button"
                 disabled={deleting}
                 onClick={() => setDeleteOpen(false)}
-                autoFocus
               >
                 Cancelar
               </button>

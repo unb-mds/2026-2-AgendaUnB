@@ -75,7 +75,7 @@ def validate_pdf_structure(content: bytes, max_pages: int, timeout: float, *, _i
         if result not in DOCUMENT_ERRORS:
             result = "unavailable"
         raise PdfValidationError(result)
-    except (EOFError, OSError, ValueError, UnicodeError):
+    except (EOFError, OSError, ValueError):
         raise PdfValidationError("unavailable") from None
     finally:
         receive.close()

@@ -59,12 +59,18 @@ def suggestion(conn, author):
         {'author': author}).scalar_one())
 
 
+def _execute_in_savepoint(conn, sql, params):
+    stmt = text(sql)
+    # Nested savepoint must roll back after the expected statement error.
+    with conn.begin_nested():
+        conn.execute(stmt, params)
+
+
 def denied(conn, sql, params=None):
+    bound = params or {}
     with conn.begin_nested():
         with pytest.raises(DBAPIError):
-            # Nested savepoint must roll back after the expected statement error.
-            with conn.begin_nested():
-                conn.execute(text(sql), params or {})
+            _execute_in_savepoint(conn, sql, bound)
 
 
 def test_student_rls_submission_and_notifications(database):
