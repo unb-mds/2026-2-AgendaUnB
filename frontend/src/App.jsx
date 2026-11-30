@@ -1,8 +1,9 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from './contexts/AuthContext'
 import { eventsApi } from './lib/api'
 import { getStoredTheme, setStoredTheme } from './lib/preferences'
+import HomeHero from './components/HomeHero'
 import NavBar from './components/NavBar'
 import AuthDialog from './components/AuthDialog'
 import './styles/global.css'
@@ -98,56 +99,17 @@ export default function App() {
     return () => cancelAnimationFrame(frame);
   }, [hash, locationKey]);
 
-  const heroRef = useRef(null)
-  const videoRef = useRef(null)
-
   // Sincroniza a classe do body com o tema persistido
   useEffect(() => {
     setStoredTheme(theme);
   }, [theme])
 
   const toggleTheme = () => setTheme(t => t === 'dark' ? 'light' : 'dark')
-  // Quando sair da tela, o video para
-  useEffect(() => {
-    const video = videoRef.current;
-    const hero = heroRef.current;
-    
-    if (!video || !hero) return;
-
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) {
-        video.play().catch(() => {}); // Retoma se estiver na tela
-      } else {
-        video.pause(); // Pausa quando some
-      }
-    }, { 
-      // 0 significa que quando 1 pixel entrar na tela ele dispara,
-      // e assim que 100% sumir, dispara também.
-      threshold: 0 
-    });
-
-    observer.observe(hero);
-
-    return () => observer.disconnect();
-  }, [theme]); // Depende do theme pois a tag de vídeo é recriada na troca de tema
-
   // ............................
   // RENDER
   // ............................
   return (
     <>
-      <div style={{ position:'fixed', inset:0, zIndex:0, pointerEvents:'none' }}>
-        <video
-          className="hero-video"
-          ref={videoRef}
-          key={theme} /* Fazer o react a remontar a tag quando o tema mudar, pra recarregar a source certa */
-          autoPlay loop muted playsInline
-          style={{ width:'100%', height:'100%', objectFit:'cover', display:'block' }}
-        >
-          <source src={`/shaderopt-${theme}.webm`} type="video/webm" />
-        </video>
-      </div>
-
       <NavBar 
         pageType="home" 
         isDark={theme === 'dark'} 
@@ -169,91 +131,7 @@ export default function App() {
           </output>
         )}
 
-        {/* HERO */}
-        <section 
-          ref={heroRef}
-          style={{
-          minHeight:'100vh', display:'flex', flexDirection:'column',
-          alignItems:'center', justifyContent:'center', position:'relative',
-          textAlign:'center', padding:'0 1.5rem',
-        }}>
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', textAlign: 'left', width: 'fit-content', maxWidth: '100%', marginBottom: '2.5rem' }}>
-            <p style={{
-              fontFamily:"'Orbitron',sans-serif", fontWeight:300, fontSize:'0.95rem',
-              color: theme === 'dark' ? 'rgb(255, 255, 255)' : '#1a1a2e', letterSpacing:'0.2em', textTransform:'uppercase',
-              marginBottom:'0.6rem',
-            }}>
-              Sejam bem-vindos ao
-            </p>
-
-            <h1 style={{
-              fontFamily:"'Orbitron',sans-serif", fontSize:'clamp(2.8rem,8vw,6.5rem)',
-              fontWeight:800, letterSpacing:'0.1em', lineHeight:1,
-              textTransform:'uppercase',
-              color: theme === 'dark' ? '#fff' : '#1a1a2e',
-              textShadow: theme === 'dark'
-                ? '0 0 30px rgba(0, 140, 255, 0.12), 0 0 80px rgba(0,139,255,0.15)'
-                : '0 0 30px rgba(0, 140, 255, 0.07)',
-              margin:0,
-            }}>
-              AGENDA UNB
-            </h1>
-          </div>
-
-          {/* Botão Login */}
-          <button
-            onClick={() => navigate('/eventos')}
-            style={{
-              cursor:'pointer', display:'flex', alignItems:'center', gap:'12px',
-              padding:'13px 30px', borderRadius:'999px',
-              border:'1px solid rgba(0,139,255,0.35)',
-              background: theme === 'dark' ? 'rgba(0,20,50,0.4)' : 'rgba(255,255,255,0.85)',
-              backdropFilter:'blur(14px)',
-              WebkitBackdropFilter:'blur(14px)',
-              color: theme === 'dark' ? '#fff' : '#1a1a2e',
-              fontFamily:"'Inter',sans-serif", fontWeight:500,
-              fontSize:'1rem', transition:'all .3s ease',
-              boxShadow: theme === 'dark' ? '0 4px 24px rgba(0,139,255,0.15)' : '0 4px 24px rgba(0,0,0,0.08)',
-            }}
-            onMouseOver={e => {
-              e.currentTarget.style.background = theme === 'dark' ? 'rgba(0,60,120,0.55)' : 'rgba(0,139,255,0.1)'
-              e.currentTarget.style.borderColor='rgba(0,139,255,0.6)'
-              e.currentTarget.style.transform='translateY(-2px)'
-            }}
-            onFocus={e => {
-              e.currentTarget.style.background = theme === 'dark' ? 'rgba(0,60,120,0.55)' : 'rgba(0,139,255,0.1)'
-              e.currentTarget.style.borderColor='rgba(0,139,255,0.6)'
-              e.currentTarget.style.transform='translateY(-2px)'
-            }}
-            onMouseOut={e => {
-              e.currentTarget.style.background = theme === 'dark' ? 'rgba(0,20,50,0.4)' : 'rgba(255,255,255,0.85)'
-              e.currentTarget.style.borderColor='rgba(0,139,255,0.35)'
-              e.currentTarget.style.transform='translateY(0)'
-            }}
-            onBlur={e => {
-              e.currentTarget.style.background = theme === 'dark' ? 'rgba(0,20,50,0.4)' : 'rgba(255,255,255,0.85)'
-              e.currentTarget.style.borderColor='rgba(0,139,255,0.35)'
-              e.currentTarget.style.transform='translateY(0)'
-            }}
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-              <circle cx="12" cy="7" r="4" />
-            </svg>
-            {user ? `Entrar como ${profile?.nome_completo?.split(' ')[0] || user.user_metadata?.nome_completo?.split(' ')[0] || user.user_metadata?.full_name?.split(' ')[0] || user.user_metadata?.name?.split(' ')[0] || 'você'}` : 'Entrar como convidado'}
-          </button>
-
-          <div className="scroll-hint">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
-          </div>
-        </section>
-        <div style={{
-          height:'140px',
-          background: theme === 'dark'
-            ? 'linear-gradient(to bottom, transparent 0%, #050508 100%)'
-            : 'linear-gradient(to bottom, transparent 0%, #f5f6fa 100%)',
-          position:'relative', zIndex:2, marginTop:'-140px',
-        }}/>
+        <HomeHero theme={theme} onEnter={() => navigate('/eventos')} label={user ? `Entrar como ${profile?.nome_completo?.split(' ')[0] || user.user_metadata?.nome_completo?.split(' ')[0] || user.user_metadata?.full_name?.split(' ')[0] || user.user_metadata?.name?.split(' ')[0] || 'você'}` : 'Entrar como convidado'} />
         <div style={{ background: theme === 'dark' ? '#050508' : '#f5f6fa', position:'relative', zIndex:2, isolation:'isolate' }}>
 
           {/* Funcionalidades */}
