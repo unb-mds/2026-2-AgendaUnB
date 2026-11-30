@@ -80,7 +80,17 @@ body.light .home-hero {
   text-shadow: 0 0 30px rgba(0, 139, 255, .14);
 }
 
+body.light .home-hero-caption {
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
+}
+
+body.light .home-hero-caption p {
+  font-weight: 500;
+}
+
 body.light .home-hero-caption h1 {
+  font-weight: 800;
   text-shadow: 0 0 30px rgba(0, 140, 255, .07);
 }
 

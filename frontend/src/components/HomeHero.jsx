@@ -8,6 +8,11 @@ import '../styles/home-hero.css'
 
 const LEVELS = 24
 const STATIC_TIME = 2.6
+// Original hero video (shaderopt-*.webm) geometry with object-fit: cover.
+const SOURCE_VIDEO_WIDTH = 1860
+const SOURCE_VIDEO_HEIGHT = 962
+const SOURCE_VIDEO_CELL = 7
+const SOURCE_NECK_OFFSET_Y = 51
 
 function lerp(a, b, t) {
   return a + (b - a) * t
@@ -46,14 +51,14 @@ function buildDotAtlas(spritePx, light) {
     } else {
       if (t < 0.55) {
         const k = t / 0.55
-        r = Math.round(lerp(8, 14, k))
-        g = Math.round(lerp(36, 86, k))
-        b = Math.round(lerp(88, 174, k))
+        r = Math.round(lerp(8, 20, k))
+        g = Math.round(lerp(36, 20, k))
+        b = Math.round(lerp(88, 100, k))
       } else {
-        const k = (t - 0.55) / 0.45
+        const k = (t - 0.75) / 0.2
         r = Math.round(lerp(14, 28, k))
-        g = Math.round(lerp(86, 128, k))
-        b = Math.round(lerp(174, 236, k))
+        g = Math.round(lerp(70, 80, k))
+        b = Math.round(lerp(140, 130, k))
       }
       alpha = 0.26 + 0.68 * Math.pow(t, 0.88)
     }
@@ -109,8 +114,10 @@ export default function HomeHero({ onEnter, label, theme }) {
     let lastTime = 0
     let elapsed = STATIC_TIME
 
+    const art = canvas.parentElement || section
+
     function configure() {
-      const rect = section.getBoundingClientRect()
+      const rect = art.getBoundingClientRect()
       width = Math.max(1, Math.round(rect.width))
       height = Math.max(1, Math.round(rect.height))
       dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -119,23 +126,24 @@ export default function HomeHero({ onEnter, label, theme }) {
       canvas.height = Math.round(height * dpr)
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-      // Match the original hourglass proportion across desktop, ultrawide, and mobile.
+      // Match the exact object-fit: cover scale and placement of the original 1860x962 hero hourglass.
       const mobile = width < 640
-      const maxByWidth = width / (mobile ? 78 : 185)
-      const maxByHeight = height / (mobile ? 168 : 144)
-      cell = Math.max(4.0, Math.min(maxByWidth, maxByHeight, 7.2))
+      const coverScale = Math.max(width / SOURCE_VIDEO_WIDTH, height / SOURCE_VIDEO_HEIGHT)
+      cell = Math.max(3.5, SOURCE_VIDEO_CELL * coverScale)
       spritePx = Math.max(10, Math.ceil(cell * dpr))
 
-      cols = Math.ceil(width / cell) + 2
-      rows = Math.ceil(height / cell) + 2
-      offsetX = (width - cols * cell) * 0.5
-      offsetY = (height - rows * cell) * 0.5
+      cols = Math.ceil(width / cell) + 4
+      rows = Math.ceil(height / cell) + 4
 
       centerCol = Math.floor(cols * 0.5)
       hgCol0 = centerCol - HOURGLASS_NECK_COL
-      const targetWaistY = height * (mobile ? 0.525 : 0.52)
-      waistRow = Math.round((targetWaistY - offsetY) / cell)
+      offsetX = width * 0.5 - (centerCol + 0.5) * cell
+
+      const baseOffsetY = (height - rows * cell) * 0.5
+      const targetWaistY = height * 0.5 + SOURCE_NECK_OFFSET_Y * coverScale
+      waistRow = Math.round((targetWaistY - baseOffsetY) / cell - 0.5)
       hgRow0 = waistRow - HOURGLASS_NECK_ROW
+      offsetY = targetWaistY - (waistRow + 0.5) * cell
 
       // Topographic contour ribbon geometry scaled naturally for desktop & mobile.
       contourCount = mobile ? 6 : 7
@@ -342,7 +350,7 @@ export default function HomeHero({ onEnter, label, theme }) {
       configure()
       renderFrame(motionQuery.matches ? STATIC_TIME : elapsed)
     })
-    resizeObserver.observe(section)
+    resizeObserver.observe(art)
 
     const intersectionObserver = new IntersectionObserver(
       ([entry]) => {
