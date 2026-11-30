@@ -458,13 +458,6 @@ body.light .footer { color: rgba(26, 26, 46, 0.35); }
 body.light .scroll-hint { color: #1a1a2e; }
 body.light .scroll-hint svg { stroke: #1a1a2e; }
 
-/*
- Ajuste de cor do vídeo de fundo no tema light
- */
-body.light .hero-video {
-     filter: hue-rotate(20deg) saturate(200%) brightness(100%); 
-}
-
 body.light .modal-overlay { background: rgba(245, 246, 250, 0.85); }
 body.light .modal-box {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(245, 246, 250, 0.99));
