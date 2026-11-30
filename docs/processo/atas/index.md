@@ -1,10 +1,10 @@
 ---
 title: "Atas de reunião"
-description: "Registro oficial das 16 reuniões do Grupo G8 durante o desenvolvimento do Agenda UnB (Sprints 1 a 8)."
+description: "Registro oficial das 17 reuniões do Grupo G8 durante o desenvolvimento do Agenda UnB (Sprints 1 a 8)."
 sidebarTitle: "Índice de atas"
 ---
 
-Registro oficial das reuniões gerais do **Grupo G8** na disciplina de **Métodos de Desenvolvimento de Software (MDS — 2026/2)**, organizadas em dois encontros por sprint ao longo das 8 sprints do projeto.
+Registro oficial das reuniões gerais do **Grupo G8** na disciplina de **Métodos de Desenvolvimento de Software (MDS — 2026/2)**, organizadas ao longo das 8 sprints do projeto (incluindo a reunião geral de ensaio e alinhamento pré-apresentação da Release 2).
 
 Cada ata está disponível para leitura direta nesta documentação e para download em formato **PDF**.
 
@@ -28,3 +28,4 @@ Cada ata está disponível para leitura direta nesta documentação e para downl
 | [Reunião 14](/processo/atas/ata-14) | 14 de nov. de 2026 | [Sprint 07](/sprints/sprint-7) | Domínio `agendaunb.com.br`, renumeração de migrações/CI (311 testes), ADRs e Sprint 8 | [PDF](/processo/atas/pdf/ata-14.pdf) |
 | [Reunião 15](/processo/atas/ata-15) | 17 de nov. de 2026 | [Sprint 08](/sprints/sprint-8) | Compartilhamento automático de `v1`, refinamento da extração, Followw, SEO e roteiro R2 | [PDF](/processo/atas/pdf/ata-15.pdf) |
 | [Reunião 16](/processo/atas/ata-16) | 21 de nov. de 2026 | [Sprint 08](/sprints/sprint-8) | Pós-congelamento (20/11), SEO na 1ª página, acabamento visual, segurança e preparo para R2 | [PDF](/processo/atas/pdf/ata-16.pdf) |
+| [Reunião 17](/processo/atas/ata-17) | 24 de nov. de 2026 | [Sprint 08](/sprints/sprint-8) | Ensaio geral da R2, divisão da apresentação, regras de negócio e 6 escopos de domínio para a banca | [PDF](/processo/atas/pdf/ata-17.pdf) |
