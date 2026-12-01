@@ -140,55 +140,12 @@ body:not(.light) .feat-icon { color: #000; }
 .about-card h3 { font-family: 'Orbitron', sans-serif; font-size: 1.25rem; font-weight: 700; margin-bottom: 12px; letter-spacing: 0.03em; }
 .about-card p { color: rgba(255,255,255,0.65); font-size: 0.95rem; line-height: 1.7; margin-bottom: 1rem; }
 
-/* ── Team ── */
-.team-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:1.25rem; }
-.team-card {
-  background:linear-gradient(175deg,rgba(12,16,28,0.92),rgba(6,8,16,0.96));
-  border:1px solid rgba(0,139,255,0.18); border-radius:14px;
-  padding:28px 20px 24px; text-align:center; position:relative;
-  display:flex; flex-direction:column; align-items:center;
-}
-.team-card:hover {
-  border-color:rgba(0,139,255,0.6);
-  box-shadow:0 8px 28px rgba(0,139,255,0.1);
-}
 @media (prefers-reduced-motion: no-preference) {
   .feat { transition:transform .3s, border-color .3s, box-shadow .3s; }
   .feat:hover { transform: translateY(-2px); }
   .about-card { transition: transform .3s, border-color .3s, box-shadow .3s; }
   .about-card:hover { transform: translateY(-4px); }
-  .team-card { transition:transform .3s, border-color .3s; }
-  .team-card:hover { transform:translateY(-4px); }
 }
-.team-pic-ring {
-  width:82px; height:82px; border-radius:50%; margin:0 auto 16px;
-  padding:3px;
-  background:linear-gradient(135deg,rgb(0,139,255),rgba(0,90,180,0.25));
-}
-.team-pic {
-  width:100%; height:100%; border-radius:50%;
-  background:#111; display:flex; align-items:center; justify-content:center;
-  font-size:1.4rem; font-weight:700; color:rgba(0,139,255,0.85);
-  overflow:hidden;
-}
-.team-name { font-weight:700; font-size:1.02rem; margin-bottom:4px; line-height:1.3; }
-.team-role {
-  color: #5bb5ff; font-size: 0.72rem; font-weight: 700;
-  text-transform: uppercase; letter-spacing: 0.12em;
-  background: #101726; padding: 4px 12px; border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  margin-bottom: 14px;
-}
-.team-links {
-  display:flex; flex-direction:column; gap:6px; margin-top:auto;
-  width:100%; padding-top:12px; border-top:1px solid rgba(255,255,255,0.06);
-}
-.team-link-item {
-  display:flex; align-items:center; justify-content:center; gap:6px;
-  font-size:0.75rem; color:rgba(255,255,255,0.55);
-  text-decoration:none; transition:color .2s;
-}
-.team-link-item:hover { color:rgb(0,139,255); }
 
 /* ── Divider ── */
 .divider {
@@ -430,27 +387,6 @@ body.light .about-card:hover {
 }
 body.light .about-card h3 { color: #1a1a2e; }
 body.light .about-card p { color: rgba(26, 26, 46, 0.6); }
-
-body.light .team-card {
-  background: linear-gradient(175deg, rgba(255, 255, 255, 0.95), rgba(245, 246, 250, 0.98));
-  border-color: rgba(0, 139, 255, 0.18);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
-}
-body.light .team-card:hover {
-  border-color: rgba(0, 139, 255, 0.6);
-  box-shadow: 0 8px 28px rgba(0, 139, 255, 0.1);
-}
-body.light .team-pic { background: #e8eaef; color: #0055b8; }
-body.light .team-name { color: #1a1a2e; }
-body.light .team-role {
-  background: rgba(0, 0, 0, 0.04);
-  border-color: rgba(0, 0, 0, 0.08);
-  color: rgb(0,139,255);
-  box-shadow: none;
-}
-body.light .team-links { border-top-color: rgba(0, 0, 0, 0.08); }
-body.light .team-link-item { color: rgba(26, 26, 46, 0.55); }
-body.light .team-link-item:hover { color: rgb(0, 139, 255); }
 
 body.light .divider { background: linear-gradient(90deg, transparent, rgba(0, 139, 255, 0.25), transparent); }
 body.light .footer { color: rgba(26, 26, 46, 0.35); }

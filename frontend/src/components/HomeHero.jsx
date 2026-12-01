@@ -4,6 +4,7 @@ import {
   HOURGLASS_NECK_COL,
   HOURGLASS_NECK_ROW,
 } from './hourglassMatrix'
+import HeroHalftoneField from './HeroHalftoneField'
 import '../styles/home-hero.css'
 
 const LEVELS = 24
@@ -378,6 +379,7 @@ export default function HomeHero({ onEnter, label, theme }) {
     <section ref={sectionRef} className="home-hero" aria-labelledby="home-title">
       <div className="home-hero-art" aria-hidden="true">
         <canvas ref={canvasRef} className="home-hero-canvas" />
+        <HeroHalftoneField theme={theme} />
       </div>
       <div className="home-hero-caption">
         <p>Sejam bem-vindos ao</p>
