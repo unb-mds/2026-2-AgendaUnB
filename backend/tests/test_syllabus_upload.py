@@ -89,10 +89,10 @@ def make_blank_pdf_bytes() -> bytes:
     return buf.getvalue()
 
 
-def make_encrypted_pdf_bytes() -> bytes:
+def make_encrypted_pdf_bytes(password: str) -> bytes:
     writer = pypdf.PdfWriter()
     writer.add_blank_page(width=100, height=100)
-    writer.encrypt("segredo123")
+    writer.encrypt(password)
     buf = io.BytesIO()
     writer.write(buf)
     return buf.getvalue()
@@ -301,10 +301,11 @@ def test_upload_syllabus_corrupted_pdf(api):
     assert "corrompido ou malformado" in response.json()["detail"]
 
 
-def test_upload_syllabus_encrypted_pdf(api):
+@pytest.mark.parametrize("password", ["segredo123", ""])
+def test_upload_syllabus_encrypted_pdf(api, password):
     client, _, _, _ = api
 
-    pdf_bytes = make_encrypted_pdf_bytes()
+    pdf_bytes = make_encrypted_pdf_bytes(password)
     files = {"file": ("plano.pdf", io.BytesIO(pdf_bytes), "application/pdf")}
     response = client.post("/api/v1/syllabus/upload", data={"offering_id": "70000000-0000-4000-8000-000000000071"}, files=files)
 

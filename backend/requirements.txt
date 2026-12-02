@@ -8,3 +8,4 @@ httpx
 cryptography>=50.0.2,<51
 python-multipart
 pypdf
+pypdfium2==5.15.2

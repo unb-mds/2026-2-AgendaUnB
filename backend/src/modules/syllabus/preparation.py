@@ -2,10 +2,7 @@
 from uuid import UUID
 import hashlib
 import json
-import logging
-import multiprocessing
 import os
-import time
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
@@ -14,9 +11,8 @@ from sqlalchemy import select, update
 
 from src.database.models import AssessmentCandidate, Syllabus, SyllabusVersion
 from src.modules.syllabus.versions import private_version
-from src.modules.syllabus.extraction import extract_pages
 from src.modules.syllabus.minimization import minimize, minimize_with_count
-from src.modules.syllabus.processing_config import FALLBACK_PROVIDER_ALLOWLIST, ProcessingConfig, ProcessingError
+from src.modules.syllabus.processing_config import FALLBACK_PROVIDER_ALLOWLIST
 
 MAX_TEXT_BYTES = 40000
 
@@ -94,52 +90,6 @@ def prepare_pages(pages) -> tuple[list[dict], int]:
 
 def contains_personal_data(pages: list[dict]) -> bool:
     return any(minimize(page["texto"]) != page["texto"] for page in pages)
-
-
-def _prepare_child(send, content):
-    logging.disable(logging.CRITICAL)
-    try:
-        output = {"pages": [vars(page) for page in extract_pages(content, ProcessingConfig(max_text_bytes=MAX_TEXT_BYTES))]}
-    except ProcessingError as error:
-        output = {"error": error.code}
-    except Exception:
-        output = {"error": "pdf_invalido"}
-    try:
-        send.send_bytes(json.dumps(output, ensure_ascii=False).encode("utf-8"))
-    finally:
-        send.close()
-
-
-def extract_pdf_isolated(content, timeout):
-    """Extrai páginas localmente para a etapa privada de preparação."""
-    context = multiprocessing.get_context("spawn")
-    receive, send = context.Pipe(duplex=False)
-    process = context.Process(target=_prepare_child, args=(send, content), daemon=True)
-    try:
-        deadline = time.monotonic() + timeout
-        process.start()
-        send.close()
-        if not receive.poll(max(0, deadline-time.monotonic())):
-            raise HTTPException(422, "A preparação do PDF excedeu o prazo. Use a organização manual.")
-        output = json.loads(receive.recv_bytes(maxlength=512000))
-        if "error" in output:
-            raise HTTPException(400, "Não foi possível preparar o PDF. Use texto selecionável ou a organização manual.")
-        return checked_pages(output["pages"])
-    except (EOFError, OSError, ValueError, KeyError, TypeError):
-        raise HTTPException(503, "A preparação do PDF está indisponível. Tente novamente ou organize manualmente.") from None
-    finally:
-        receive.close()
-        send.close()
-        if process.pid is not None:
-            process.join(0.2)
-            if process.is_alive():
-                process.terminate()
-                process.join(1)
-            if process.is_alive():
-                process.kill()
-                process.join(1)
-            if not process.is_alive():
-                process.close()
 
 
 def owned_plan(db, user_id, sid, *, lock=False):
