@@ -1,29 +1,31 @@
 import logging
 import math
 import os
+from threading import Lock
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, UploadFile
 from sqlalchemy import func, select, text as sql_text
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
 from src.database.models import Syllabus
 from src.modules.classes.services import followed_available_offering
-from src.modules.syllabus.preparation import prepare_pages
-from src.modules.syllabus.upload_validation import PdfValidationError, validate_pdf_structure
+from src.modules.syllabus.preparation import MAX_TEXT_BYTES, checked_pages, prepare_pages
+from src.modules.syllabus.upload_validation import PdfValidationError, extract_pdf_isolated
 
 logger = logging.getLogger("agenda_unb.syllabus")
 
 # Limite padrão de 10 MB (alinhado ao bucket privado do Supabase e Sprint 06 DoD)
-MAX_FILE_SIZE_BYTES = int(
-    os.getenv("MAX_UPLOAD_SIZE_BYTES", str(10 * 1024 * 1024))
-)
-MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "10"))
+MAX_FILE_SIZE_BYTES = min(int(os.getenv("MAX_UPLOAD_SIZE_BYTES", str(10 * 1024 * 1024))), 10 * 1024 * 1024)
+MAX_PDF_PAGES = min(int(os.getenv("MAX_PDF_PAGES", "10")), 10)
 UPLOAD_VALIDATION_TIMEOUT_SECONDS = float(os.getenv("SYLLABUS_UPLOAD_VALIDATION_TIMEOUT_SECONDS", "8"))
 if not math.isfinite(UPLOAD_VALIDATION_TIMEOUT_SECONDS) or not 0 < UPLOAD_VALIDATION_TIMEOUT_SECONDS <= 30:
     raise ValueError("SYLLABUS_UPLOAD_VALIDATION_TIMEOUT_SECONDS deve estar entre 0 e 30 segundos")
+
+# Evita que os subprocessos disputem a mesma CPU fracionária. O middleware
+# limita quantos uploads podem aguardar, e o prazo do parser começa após a espera.
+_PDF_PREPARATION_SLOT = Lock()
 
 PDF_VALIDATION_MESSAGES = {
     "malformed": "Arquivo PDF corrompido ou malformado. Verifique o arquivo ou realize o cadastro manual.",
@@ -31,8 +33,9 @@ PDF_VALIDATION_MESSAGES = {
     "empty": "O arquivo PDF não possui páginas válidas.",
     "pages": f"O arquivo PDF está ultrapassando o limite máximo de {MAX_PDF_PAGES} páginas. Reduza o documento ou adicione os eventos manualmente.",
     "no_text": "O arquivo PDF não possui texto selecionável legível (documento escaneado ou imagem). Envie um documento com texto selecionável ou cadastre os eventos manualmente.",
-    "timeout": "O tempo limite de validação do PDF foi excedido. Reduza o documento ou realize o cadastro manual.",
-    "unavailable": "A validação do PDF está indisponível no momento. Tente novamente mais tarde.",
+    "text_limit": "O texto extraído do PDF ultrapassa o limite de 40.000 bytes. Use Colar texto para enviar apenas o trecho relevante ou organize manualmente.",
+    "timeout": "A preparação do PDF excedeu o prazo. Use Colar texto para enviar o trecho relevante ou organize manualmente.",
+    "unavailable": "A preparação do PDF está indisponível no momento. Tente novamente mais tarde.",
 }
 
 
@@ -40,7 +43,7 @@ PDF_VALIDATION_MESSAGES = {
 async def validate_pdf_file(file: UploadFile) -> bytes:
     """
     Executa validação rigorosa de extensão, MIME Type, tamanho de payload,
-    assinatura binária e integridade estrutural do arquivo PDF.
+    e assinatura binária antes de encaminhar o PDF para o parser.
     """
     filename = file.filename or ""
 
@@ -61,7 +64,7 @@ async def validate_pdf_file(file: UploadFile) -> bytes:
     # 3. Leitura limitada antes da validação de tamanho de payload
     try:
         content = await file.read(MAX_FILE_SIZE_BYTES + 1)
-    except Exception:
+    except Exception as exc:
         raise HTTPException(
             status_code=400,
             detail="Não foi possível ler o arquivo enviado.",
@@ -87,16 +90,20 @@ async def validate_pdf_file(file: UploadFile) -> bytes:
             detail="Assinatura de arquivo inválida. O arquivo enviado não é um PDF legítimo.",
         )
 
-    # Parser e extração em processo com prazo; a espera não bloqueia o event loop.
+    return content
+
+
+def prepare_pdf(content: bytes) -> list[dict]:
     try:
-        await run_in_threadpool(
-            validate_pdf_structure, content, MAX_PDF_PAGES, UPLOAD_VALIDATION_TIMEOUT_SECONDS
-        )
+        with _PDF_PREPARATION_SLOT:
+            pages = extract_pdf_isolated(
+                content, MAX_PDF_PAGES, MAX_TEXT_BYTES, UPLOAD_VALIDATION_TIMEOUT_SECONDS
+            )
     except PdfValidationError as exc:
         status_code = {"timeout": 422, "unavailable": 503}.get(exc.code, 400)
         raise HTTPException(status_code=status_code, detail=PDF_VALIDATION_MESSAGES[exc.code]) from None
 
-    return content
+    return checked_pages(pages)
 
 
 def process_syllabus_upload(

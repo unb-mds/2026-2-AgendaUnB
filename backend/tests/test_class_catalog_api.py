@@ -112,7 +112,7 @@ def test_follow_removed_during_pdf_extraction_blocks_persistence(api, published_
             db.commit()
         return [{'pagina': 1, 'texto': 'Prova em 20/11/2026'}]
 
-    monkeypatch.setattr('src.modules.syllabus.router.extract_pdf_isolated', extract)
+    monkeypatch.setattr('src.modules.syllabus.router.prepare_pdf', extract)
     response = client.post('/api/v1/syllabus/upload', data={'offering_id': published_offering},
                            files={'file': ('plano.pdf', make_pdf(['Prova em 20/11/2026']), 'application/pdf')})
     assert response.status_code == 403

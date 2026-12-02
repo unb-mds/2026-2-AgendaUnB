@@ -60,6 +60,7 @@ Nunca inclua credenciais privadas (`DATABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, 
 | `SYLLABUS_WORKER_ENABLED` | Runtime Render / `production-jobs` | `"true"` para habilitar disparo e execução do worker de planos |
 | `SYLLABUS_PRIVACY_READY` | Runtime Render / `production-jobs` | `"true"` após confirmar pré-requisitos de minimização e políticas RLS no banco |
 | `SYLLABUS_PROVIDER_TERMS_READY` | Runtime Render / `production-jobs` | `"true"` após validação dos termos do provedor externo de IA |
+| `SYLLABUS_UPLOAD_VALIDATION_TIMEOUT_SECONDS` | Runtime Render | Prazo da validação e extração local do PDF em um único subprocesso. Padrão de 8 s por PDF após a espera por uma vaga de leitura |
 | `PRODUCTION_SYLLABUS_WORKER_ENABLED` | GitHub Repo/Env Variables (`production-jobs`) | `"true"` para ativar o job agendado `worker` (`13,43 * * * *`) |
 | `PRODUCTION_EVENT_COLLECTION_ENABLED` | GitHub Repo/Env Variables (`production-jobs`) | `"true"` para ativar o coletor diário `collector` (`27 10 * * *`) |
 | `GOOGLE_CALENDAR_CLIENT_ID` / `GOOGLE_CALENDAR_CLIENT_SECRET` | Runtime Render | Segredos do cliente OAuth Web dedicado ao Google Calendar |
@@ -121,5 +122,6 @@ Nunca execute `supabase db reset` nem seed demonstrativo contra banco persistent
 - [ ] `GET /health` e `GET /api/v1/events?limit=1` respondem `200` com TLS válido e cabeçalhos CORS corretos.
 - [ ] Login por e-mail/senha (com confirmação via SMTP) e login Google concluídos, incluindo rotas protegidas e páginas `/privacidade.html` e `/termos.html`.
 - [ ] Fluxos de eventos salvos, sugestões, moderação, seleção de turmas, envio e confirmação de plano de ensino, conexão/exportação Google Agenda e exclusão de conta verificados com contas sintéticas de teste.
+- [ ] Upload de PDF sintético de até 10 páginas, incluindo um próximo de 10 MiB, retorna `202` em envio individual e em dois envios simultâneos. Nos logs `syllabus_pdf_preparation`, confira a frequência de `result=timeout` e os tempos `startup_ms`, `read_ms` e `duration_ms`. Em um timeout após o início da leitura, `read_ms` é o tempo transcorrido até o prazo.
 - [ ] Jobs `collector`, `worker` e `agenda-unb-lembretes` ativos e executando sem falhas nos logs.
 - [ ] Documentação aprovada com `mint validate`, `mint broken-links --check-redirects` e `mint a11y`.

@@ -449,11 +449,9 @@ def test_snapshot_hash_is_stable_after_jsonb_reorders_keys():
     assert text_hash([{"pagina":1,"texto":TEXT}]) == text_hash([{"texto":TEXT,"pagina":1}])
 
 
-@pytest.mark.parametrize("failure_stage", ["validation", "extraction"])
-def test_preparation_failure_closes_pdf_and_leaves_no_job(api, monkeypatch, failure_stage):
+def test_preparation_failure_closes_pdf_and_leaves_no_job(api, monkeypatch):
     from fastapi import HTTPException
     from starlette.datastructures import UploadFile
-    from src.modules.syllabus import services
     import src.modules.syllabus.router as router
     original_close = UploadFile.close
     closed = []
@@ -463,10 +461,7 @@ def test_preparation_failure_closes_pdf_and_leaves_no_job(api, monkeypatch, fail
     def unavailable(*args):
         raise HTTPException(422, "Preparação indisponível; use a organização manual.")
     monkeypatch.setattr(UploadFile, "close", close)
-    if failure_stage == "validation":
-        monkeypatch.setattr(services, "validate_pdf_structure", unavailable)
-    else:
-        monkeypatch.setattr(router, "extract_pdf_isolated", unavailable)
+    monkeypatch.setattr(router, "prepare_pdf", unavailable)
     response = api[0].post("/api/v1/syllabus/upload", data={"offering_id": "70000000-0000-4000-8000-000000000071"}, files={
         "file": ("sintetico.pdf", make_pdf([TEXT]), "application/pdf")})
     assert response.status_code == 422

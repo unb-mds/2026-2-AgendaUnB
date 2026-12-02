@@ -1,13 +1,17 @@
-"""Pré-validação de PDF em processo descartável, com prazo e saída restrita."""
-import io
+"""Leitura de PDF em um subprocesso sem dependências da aplicação HTTP."""
+
+import json
 import logging
-import multiprocessing
+import os
+import subprocess
+import sys
 import time
+from pathlib import Path
 
-import pypdf
 
-
-DOCUMENT_ERRORS = {"malformed", "encrypted", "empty", "pages", "no_text"}
+logger = logging.getLogger("uvicorn.error.syllabus")
+DOCUMENT_ERRORS = {"malformed", "encrypted", "empty", "pages", "no_text", "text_limit"}
+_PARSER_PATH = Path(__file__).with_name("pdf_parser.py")
 
 
 class PdfValidationError(Exception):
@@ -16,77 +20,52 @@ class PdfValidationError(Exception):
         super().__init__(code)
 
 
-def inspect_pdf(content: bytes, max_pages: int) -> str:
-    try:
-        reader = pypdf.PdfReader(io.BytesIO(content))
-        if reader.is_encrypted:
-            return "encrypted"
-        page_count = len(reader.pages)
-        if not page_count:
-            return "empty"
-        if page_count > max_pages:
-            return "pages"
-        for page in reader.pages:
-            text = page.extract_text()
-            if text and text.strip():
-                return "valid"
-        return "no_text"
-    except Exception:
-        return "malformed"
+def _read_metrics(output: bytes) -> tuple[int, int]:
+    ready_at, read_started_at = json.loads(output.partition(b"\n")[0])
+    return ready_at, read_started_at
 
 
-def _validation_child(send, content, max_pages, inspector):
-    # Não encaminhar mensagens do parser, exceções ou conteúdo não confiável.
-    logging.disable(logging.CRITICAL)
+def extract_pdf_isolated(
+    content: bytes, max_pages: int, max_text_bytes: int, timeout: float,
+) -> list[dict]:
+    """O prazo inclui a transferência, a inicialização e a leitura do PDF."""
+    command = (sys.executable, "-B", str(_PARSER_PATH), str(max_pages), str(max_text_bytes))
+    # O processo de leitura não precisa das credenciais da API.
+    env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
+    started_at = time.monotonic_ns()
+    deadline = started_at + round(timeout * 1_000_000_000)
+    result_code = "unavailable"
+    startup_ms = read_ms = None
     try:
-        result = inspector(content, max_pages)
-        if result not in DOCUMENT_ERRORS | {"valid"}:
-            result = "unavailable"
-    except Exception:
-        result = "unavailable"
-    try:
-        send.send_bytes(result.encode("ascii"))
+        completed = subprocess.run(
+            command, input=content, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=env, timeout=timeout, check=True,
+        )
+        ready_at, read_started_at = _read_metrics(completed.stdout)
+        result = json.loads(completed.stdout.partition(b"\n")[2])
+        startup_ms = round((ready_at - started_at) / 1_000_000)
+        read_ms = round((result["read_finished_at"] - read_started_at) / 1_000_000)
+        if result.get("error") in DOCUMENT_ERRORS:
+            result_code = result["error"]
+            raise PdfValidationError(result_code)
+        pages = result["pages"]
+        result_code = "ok"
+        return pages
+    except subprocess.TimeoutExpired as error:
+        result_code = "timeout"
+        if error.output:
+            try:
+                ready_at, read_started_at = _read_metrics(error.output)
+                startup_ms = round((ready_at - started_at) / 1_000_000)
+                read_ms = round(max(0, deadline - read_started_at) / 1_000_000)
+            except (ValueError, TypeError):
+                pass
+        raise PdfValidationError(result_code) from None
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+        raise PdfValidationError(result_code) from None
     finally:
-        send.close()
-
-
-def validate_pdf_structure(content: bytes, max_pages: int, timeout: float, *, _inspector=None) -> None:
-    """Chamada bloqueante: executar em thread; matar o parser ao vencer o prazo.
-
-    Não são enviados sessão de banco ou objetos de Storage ao processo filho.
-    O inspector injetável permite testar travamentos reais sem PDFs maliciosos.
-    """
-    context = multiprocessing.get_context("spawn")
-    receive, send = context.Pipe(duplex=False)
-    process = context.Process(
-        target=_validation_child,
-        args=(send, content, max_pages, _inspector or inspect_pdf),
-        daemon=True,
-    )
-    try:
-        deadline = time.monotonic() + timeout
-        process.start()
-        send.close()
-        if not receive.poll(max(0, deadline - time.monotonic())):
-            raise PdfValidationError("timeout")
-        result = receive.recv_bytes(maxlength=32).decode("ascii")
-        if result == "valid":
-            return
-        if result not in DOCUMENT_ERRORS:
-            result = "unavailable"
-        raise PdfValidationError(result)
-    except (EOFError, OSError, ValueError):
-        raise PdfValidationError("unavailable") from None
-    finally:
-        receive.close()
-        send.close()
-        if process.pid is not None:
-            process.join(timeout=0.2)
-            if process.is_alive():
-                process.terminate()
-                process.join(timeout=1)
-            if process.is_alive():
-                process.kill()
-                process.join(timeout=1)
-            if not process.is_alive():
-                process.close()
+        logger.info(
+            "syllabus_pdf_preparation result=%s size_bytes=%d duration_ms=%d startup_ms=%s read_ms=%s",
+            result_code, len(content), round((time.monotonic_ns() - started_at) / 1_000_000),
+            startup_ms, read_ms,
+        )

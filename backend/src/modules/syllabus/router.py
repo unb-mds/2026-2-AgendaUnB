@@ -46,14 +46,13 @@ from src.modules.syllabus.schemas import (
     VoteVersionRequest,
     VoteVersionResponse,
 )
-from src.modules.syllabus.services import process_syllabus_upload, validate_pdf_file
+from src.modules.syllabus.services import prepare_pdf, process_syllabus_upload, validate_pdf_file
 from src.modules.syllabus.timing import duration_ms
 from src.modules.syllabus.processing_config import ProcessingConfig
 from src.modules.syllabus.preparation import (
-    TextInput, ExtractionAuthorization, PreparationPreview, checked_pages, extract_pdf_isolated,
+    TextInput, ExtractionAuthorization, PreparationPreview, checked_pages,
     owned_plan, preview, authorize,
 )
-from src.modules.syllabus.services import UPLOAD_VALIDATION_TIMEOUT_SECONDS
 from src.modules.syllabus.versions import SHARED_CONTENT_NOTICE, summarize_version_votes
 from src.modules.syllabus.worker import spawn_worker_drain, utcnow
 from src.services.storage import SupabaseStorageService, get_storage_service
@@ -550,10 +549,10 @@ async def upload_syllabus(
     started = time.monotonic()
     try:
         content = await validate_pdf_file(file)
-        pages = await run_in_threadpool(extract_pdf_isolated, content, UPLOAD_VALIDATION_TIMEOUT_SECONDS)
     finally:
-        await file.close()  # Fecha/remove o temporário ao fim da extração, inclusive em falha.
+        await file.close()
     file_size = len(content)
+    pages = await run_in_threadpool(prepare_pdf, content)
     del content
     syllabus = await run_in_threadpool(
         process_syllabus_upload, user_id=current_user.id,
