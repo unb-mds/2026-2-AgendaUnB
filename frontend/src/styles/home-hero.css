@@ -47,6 +47,14 @@ body.light .home-hero {
   height: 100%;
 }
 
+.home-hero-halftone {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 .home-hero-caption {
   position: relative;
   z-index: 1;
@@ -159,6 +167,16 @@ body.light .home-hero-caption h1 {
 .home-hero :is(button, a):focus-visible {
   outline: 2px solid var(--sand-ink);
   outline-offset: 4px;
+}
+
+.home-hero ::selection {
+  color: #fff;
+  background: rgba(0, 139, 255, .45);
+}
+
+body.light .home-hero ::selection {
+  color: #fff;
+  background: #0273ec;
 }
 
 @media (prefers-reduced-motion: reduce) {

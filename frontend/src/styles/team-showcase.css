@@ -1,0 +1,940 @@
+/* ── Team Showcase — Classic Cards + Morphing Floating Dossier ── */
+
+.team-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 1.25rem;
+}
+
+/* ── Resting Card (Exact Classic Visual & Effects) ── */
+.team-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 28px 20px 24px;
+  border-radius: 14px;
+  border: 1px solid rgba(0, 139, 255, 0.18);
+  background: linear-gradient(175deg, rgba(12, 16, 28, 0.92), rgba(6, 8, 16, 0.96));
+  text-align: center;
+  transition: transform 0.3s, border-color 0.3s, box-shadow 0.3s;
+}
+
+.team-card:has(.team-card-trigger:focus-visible) {
+  border-color: rgba(0, 139, 255, 0.6);
+  box-shadow: 0 8px 28px rgba(0, 139, 255, 0.1);
+  outline: 2px solid #008bff;
+  outline-offset: 3px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .team-card:hover {
+    transform: translateY(-4px);
+    border-color: rgba(0, 139, 255, 0.6);
+    box-shadow: 0 8px 28px rgba(0, 139, 255, 0.1);
+  }
+}
+
+.team-card.is-open-source {
+  opacity: 0.28;
+  transition: opacity 0.22s ease;
+}
+
+/* ── Primary Expand Trigger (Accessible Sibling to Direct Links) ── */
+.team-card-trigger {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding: 0 0 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.team-card-trigger:focus-visible {
+  outline: none;
+}
+
+.team-pic-ring {
+  width: 82px;
+  height: 82px;
+  border-radius: 50%;
+  margin: 0 auto 16px;
+  padding: 3px;
+  background: linear-gradient(135deg, rgb(0, 139, 255), rgba(0, 90, 180, 0.25));
+}
+
+.team-pic {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #111;
+}
+
+.team-name {
+  margin: 0 0 4px;
+  font-weight: 700;
+  font-size: 1.02rem;
+  line-height: 1.3;
+  color: #ffffff;
+}
+
+/* Replaces the old role pill on the resting card */
+.team-contrib-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #101726;
+  color: #5bb5ff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  transition:
+    background-color 0.24s ease,
+    border-color 0.24s ease,
+    color 0.24s ease,
+    box-shadow 0.24s ease;
+}
+
+.team-expand-icon {
+  font-size: 14px;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.team-card:has(.team-card-trigger:focus-visible) .team-contrib-pill {
+  background: #0273ec;
+  border-color: #0273ec;
+  color: #ffffff;
+  box-shadow: 0 4px 16px rgba(0, 139, 255, 0.32);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .team-card:hover .team-contrib-pill {
+    background: #0273ec;
+    border-color: #0273ec;
+    color: #ffffff;
+    box-shadow: 0 4px 16px rgba(0, 139, 255, 0.32);
+  }
+
+  .team-card:hover .team-expand-icon {
+    transform: translate(2px, -2px);
+  }
+}
+
+/* ── Direct Contact Links ── */
+.team-links {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-top: auto;
+  padding: 12px 0 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.team-link-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: rgba(255, 255, 255, 0.55);
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.team-link-item:hover,
+.team-link-item:focus-visible {
+  color: #008bff;
+  outline: none;
+}
+
+.team-link-item:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.team-link-icon {
+  font-size: 15px;
+}
+
+/* ── Shared-Element View Transition Names ── */
+.team-card.is-morph-target {
+  view-transition-name: team-dossier-card;
+}
+
+.team-card.is-morph-target .team-pic-ring {
+  view-transition-name: team-dossier-avatar;
+}
+
+.team-card.is-morph-target .team-name {
+  view-transition-name: team-dossier-name;
+}
+
+/* ── Halftone Signature Inside Expanded Dossier ── */
+.team-halftone {
+  position: absolute;
+  top: 0;
+  right: 0;
+  pointer-events: none;
+  color: #008bff;
+}
+
+.team-halftone--dossier {
+  width: 210px;
+  height: 120px;
+  opacity: 0.48;
+}
+
+/* ── Floating Dossier (<dialog> Native + View Transitions API) ── */
+.team-dossier-dialog {
+  width: min(680px, calc(100vw - 2rem));
+  max-width: 100%;
+  max-height: min(88svh, 760px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #ffffff;
+  overflow: visible;
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition:
+    opacity 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    display 0.26s allow-discrete,
+    overlay 0.26s allow-discrete;
+}
+
+@starting-style {
+  .team-dossier-dialog[open] {
+    opacity: 0;
+    transform: scale(0.96) translateY(10px);
+  }
+}
+
+.team-dossier-dialog::backdrop {
+  background: rgba(2, 6, 16, 0.84);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  transition:
+    background-color 0.26s ease,
+    backdrop-filter 0.26s ease,
+    display 0.26s allow-discrete,
+    overlay 0.26s allow-discrete;
+}
+
+@starting-style {
+  .team-dossier-dialog[open]::backdrop {
+    background: rgba(2, 6, 16, 0);
+  }
+}
+
+.team-dossier-surface {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: min(88svh, 760px);
+  overflow: hidden;
+  border-radius: 20px;
+  border: 1px solid rgba(0, 139, 255, 0.36);
+  background: rgba(8, 12, 22, 0.92);
+  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(22px);
+  box-shadow:
+    0 20px 50px rgba(0, 0, 0, 0.2),
+    0 0 38px rgba(0, 139, 255, 0.22);
+  view-transition-name: team-dossier-card;
+}
+
+.team-dossier-header {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 26px 28px 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.team-dossier-identity {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+}
+
+.team-dossier-avatar-ring {
+  flex-shrink: 0;
+  width: 78px;
+  height: 78px;
+  padding: 3px;
+  border-radius: 50%;
+  background: #008bff;
+  box-shadow: 0 0 24px rgba(0, 139, 255, 0.32);
+  view-transition-name: team-dossier-avatar;
+}
+
+.team-dossier-avatar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #080c16;
+}
+
+.team-dossier-title-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.team-dossier-name {
+  margin: 0;
+  font-family: 'Orbitron', sans-serif;
+  font-size: clamp(1.25rem, 2.6vw, 1.55rem);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.2;
+  color: #ffffff;
+  view-transition-name: team-dossier-name;
+}
+
+.team-dossier-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Role Tags Inside Expanded Dossier */
+.team-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #101726;
+  color: #cbd5e1;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.team-role-icon {
+  font-size: 14px;
+  color: #008bff;
+}
+
+.team-role--leadership {
+  border-color: #0273ec;
+  background: #0273ec;
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 2px 14px rgba(0, 139, 255, 0.32);
+}
+
+.team-role--leadership .team-role-icon {
+  color: #ffffff;
+}
+
+.team-dossier-close {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(12, 18, 32, 0.9);
+  color: #cbd5e1;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.team-dossier-close:hover,
+.team-dossier-close:focus-visible {
+  background: #0273ec;
+  border-color: #0273ec;
+  color: #ffffff;
+  box-shadow: 0 4px 16px rgba(0, 139, 255, 0.35);
+  outline: none;
+}
+
+.team-dossier-close:focus-visible {
+  outline: 2px solid #008bff;
+  outline-offset: 3px;
+}
+
+/* ── Dossier Body & Staggered Skill Tracks ── */
+.team-dossier-body {
+  position: relative;
+  z-index: 1;
+  overflow-y: auto;
+  padding: 22px 28px 24px;
+  animation: dossier-body-fade 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes dossier-body-fade {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.team-dossier-summary {
+  margin: 0 0 22px;
+  min-height: 4.95em;
+  max-width: 62ch;
+  font-size: 0.94rem;
+  line-height: 1.65;
+  color: #cbd5e1;
+}
+
+.team-dossier-tracks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+
+.team-dossier-track {
+  position: relative;
+}
+
+.team-dossier-track + .team-dossier-track {
+  padding-left: 24px;
+  border-left: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.team-dossier-track-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #ffffff;
+}
+
+.team-dossier-track-title .material-symbols-outlined {
+  font-size: 18px;
+  color: #008bff;
+}
+
+.team-dossier-skills {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.team-dossier-skill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(16, 26, 44, 0.54);
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: #f1f5f9;
+  animation: dossier-skill-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--stagger, 0) * 18ms + 20ms);
+  transition: border-color 0.2s ease, transform 0.2s ease, background-color 0.2s ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .team-dossier-skill:hover {
+    border-color: rgba(0, 139, 255, 0.48);
+    background: rgba(16, 26, 44, 0.85);
+    transform: translateX(3px);
+  }
+}
+
+@keyframes dossier-skill-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.team-skill-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #008bff;
+  box-shadow: 0 0 8px rgba(0, 139, 255, 0.7);
+}
+
+/* ── Dossier Footer — Fixed Two-Column Grid Keeps Arrows Stationary ── */
+.team-dossier-footer {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 15px 28px 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(5, 8, 16, 0.55);
+}
+
+.team-dossier-contacts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.team-dossier-contact-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  font-size: 0.78rem;
+  color: #94a3b8;
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.team-dossier-contact-link span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-dossier-contact-link:hover,
+.team-dossier-contact-link:focus-visible {
+  color: #ffffff;
+  outline: none;
+}
+
+.team-dossier-contact-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.team-dossier-switcher {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.team-dossier-nav-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(16, 26, 44, 0.7);
+  color: #cbd5e1;
+  cursor: pointer;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.team-dossier-nav-btn:hover,
+.team-dossier-nav-btn:focus-visible {
+  background: #0273ec;
+  border-color: #0273ec;
+  color: #ffffff;
+  outline: none;
+}
+
+.team-dossier-nav-btn:focus-visible {
+  outline: 2px solid #008bff;
+  outline-offset: 2px;
+}
+
+.team-dossier-roster {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.team-dossier-roster-btn {
+  width: 28px;
+  height: 28px;
+  padding: 1.5px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  background: transparent;
+  opacity: 0.56;
+  cursor: pointer;
+  transition:
+    opacity 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.22s ease;
+}
+
+.team-dossier-roster-btn img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.team-dossier-roster-btn:hover {
+  opacity: 0.95;
+  transform: scale(1.08);
+}
+
+.team-dossier-roster-btn.is-active {
+  opacity: 1;
+  border-color: #008bff;
+  transform: scale(1.12);
+  box-shadow: 0 0 12px rgba(0, 139, 255, 0.45);
+}
+
+.team-dossier-roster-btn:focus-visible {
+  outline: 2px solid #008bff;
+  outline-offset: 2px;
+  opacity: 1;
+}
+
+/* ── View Transitions API Choreography ── */
+::view-transition-group(team-dossier-card),
+::view-transition-group(team-dossier-avatar),
+::view-transition-group(team-dossier-name) {
+  animation-duration: 0.38s;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+::view-transition-old(team-dossier-card),
+::view-transition-new(team-dossier-card) {
+  height: 100%;
+  overflow: clip;
+  border-radius: 16px;
+}
+
+/* ── Light Mode Native Bivalence (DESIGN.md) ── */
+body.light .team-card {
+  background: linear-gradient(175deg, rgba(255, 255, 255, 0.95), rgba(245, 246, 250, 0.98));
+  border-color: rgba(0, 139, 255, 0.18);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+}
+
+body.light .team-card:has(.team-card-trigger:focus-visible) {
+  border-color: rgba(0, 139, 255, 0.6);
+  box-shadow: 0 8px 28px rgba(0, 139, 255, 0.12);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  body.light .team-card:hover {
+    border-color: rgba(0, 139, 255, 0.6);
+    box-shadow: 0 8px 28px rgba(0, 139, 255, 0.1);
+  }
+}
+
+body.light .team-pic {
+  background: #e8eaef;
+}
+
+body.light .team-name {
+  color: #1a1a2e;
+}
+
+body.light .team-contrib-pill {
+  background: rgba(0, 0, 0, 0.04);
+  border-color: rgba(0, 0, 0, 0.08);
+  color: #0273ec;
+}
+
+body.light .team-card:has(.team-card-trigger:focus-visible) .team-contrib-pill {
+  background: #0273ec;
+  border-color: #0273ec;
+  color: #ffffff;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  body.light .team-card:hover .team-contrib-pill {
+    background: #0273ec;
+    border-color: #0273ec;
+    color: #ffffff;
+  }
+}
+
+body.light .team-links {
+  border-top-color: rgba(0, 0, 0, 0.08);
+}
+
+body.light .team-link-item {
+  color: rgba(26, 26, 46, 0.55);
+}
+
+body.light .team-link-item:hover,
+body.light .team-link-item:focus-visible {
+  color: #008bff;
+}
+
+body.light .team-halftone {
+  color: #005fd2;
+  opacity: 0.34;
+}
+
+body.light .team-role {
+  background: #f2f5fa;
+  border-color: rgba(0, 0, 0, 0.1);
+  color: #334155;
+}
+
+body.light .team-role-icon {
+  color: #0273ec;
+}
+
+body.light .team-role--leadership {
+  background: #0273ec;
+  border-color: #0273ec;
+  color: #ffffff;
+}
+
+body.light .team-role--leadership .team-role-icon {
+  color: #ffffff;
+}
+
+body.light .team-dossier-dialog {
+  color: #1a1a2e;
+}
+
+body.light .team-dossier-dialog::backdrop {
+  background: rgba(223, 232, 244, 0.78);
+}
+
+body.light .team-dossier-surface {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(0, 139, 255, 0.32);
+  box-shadow:
+    0 20px 50px rgba(0, 0, 0, 0.12),
+    0 0 32px rgba(0, 139, 255, 0.15);
+}
+
+body.light .team-dossier-header {
+  border-bottom-color: rgba(0, 0, 0, 0.09);
+}
+
+body.light .team-dossier-avatar {
+  background: #e8eef6;
+}
+
+body.light .team-dossier-name {
+  color: #1a1a2e;
+}
+
+body.light .team-dossier-close {
+  background: rgba(244, 247, 251, 0.94);
+  border-color: rgba(0, 0, 0, 0.12);
+  color: #334155;
+}
+
+body.light .team-dossier-close:hover,
+body.light .team-dossier-close:focus-visible {
+  background: #0273ec;
+  border-color: #0273ec;
+  color: #ffffff;
+}
+
+body.light .team-dossier-summary {
+  color: #475569;
+}
+
+body.light .team-dossier-track + .team-dossier-track {
+  border-left-color: rgba(0, 0, 0, 0.09);
+}
+
+body.light .team-dossier-track-title {
+  color: #1a1a2e;
+  border-bottom-color: rgba(0, 0, 0, 0.08);
+}
+
+body.light .team-dossier-track-title .material-symbols-outlined {
+  color: #0273ec;
+}
+
+body.light .team-dossier-skill {
+  background: #f4f7fb;
+  border-color: rgba(0, 0, 0, 0.08);
+  color: #1a1a2e;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  body.light .team-dossier-skill:hover {
+    background: #ffffff;
+    border-color: rgba(0, 139, 255, 0.45);
+  }
+}
+
+body.light .team-skill-dot {
+  background: #0273ec;
+  box-shadow: 0 0 6px rgba(2, 115, 236, 0.35);
+}
+
+body.light .team-dossier-footer {
+  border-top-color: rgba(0, 0, 0, 0.09);
+  background: #f8fafc;
+}
+
+body.light .team-dossier-contact-link {
+  color: #526278;
+}
+
+body.light .team-dossier-contact-link:hover,
+body.light .team-dossier-contact-link:focus-visible {
+  color: #0273ec;
+}
+
+body.light .team-dossier-nav-btn {
+  background: #ffffff;
+  border-color: rgba(0, 0, 0, 0.12);
+  color: #334155;
+}
+
+body.light .team-dossier-nav-btn:hover,
+body.light .team-dossier-nav-btn:focus-visible {
+  background: #0273ec;
+  border-color: #0273ec;
+  color: #ffffff;
+}
+
+body.light .team-dossier-roster-btn {
+  border-color: rgba(0, 0, 0, 0.16);
+}
+
+body.light .team-dossier-roster-btn.is-active {
+  border-color: #0273ec;
+  box-shadow: 0 0 10px rgba(2, 115, 236, 0.35);
+}
+
+/* ── Responsive ── */
+@media (max-width: 680px) {
+  .team-dossier-dialog {
+    width: calc(100vw - 1.25rem);
+    max-height: 90svh;
+  }
+
+  .team-dossier-header {
+    padding: 20px 18px 16px;
+  }
+
+  .team-dossier-avatar-ring {
+    width: 62px;
+    height: 62px;
+  }
+
+  .team-dossier-body {
+    padding: 16px 18px 18px;
+  }
+
+  .team-dossier-summary {
+    min-height: 0;
+    margin-bottom: 16px;
+    font-size: 0.88rem;
+    line-height: 1.55;
+  }
+
+  .team-dossier-tracks {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .team-dossier-track + .team-dossier-track {
+    padding-left: 0;
+    padding-top: 14px;
+    border-left: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+  }
+
+  body.light .team-dossier-track + .team-dossier-track {
+    border-top-color: rgba(0, 0, 0, 0.09);
+  }
+
+  .team-dossier-skills {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .team-dossier-skill {
+    padding: 8px 10px;
+    font-size: 0.78rem;
+    gap: 7px;
+  }
+
+  .team-dossier-footer {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 14px 18px 16px;
+    gap: 12px;
+  }
+
+  .team-dossier-contacts {
+    align-items: center;
+  }
+
+  .team-dossier-switcher {
+    justify-content: center;
+  }
+}
+
+/* ── Reduced Motion Respect ── */
+@media (prefers-reduced-motion: reduce) {
+  .team-card,
+  .team-contrib-pill,
+  .team-expand-icon,
+  .team-dossier-dialog,
+  .team-dossier-dialog::backdrop,
+  .team-dossier-body,
+  .team-dossier-skill,
+  .team-dossier-roster-btn {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .team-card:hover {
+    transform: none;
+  }
+}
